@@ -4,6 +4,7 @@
   "main": "dist/server.js",
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
+    "dev:local": "ts-node-dev --respawn --transpile-only src/local.ts",
     "build": "npx tsc",
     "test": "npx tsc && node --test \"test/**/*.test.js\"",
     "start": "node dist/server.js",
@@ -11,7 +12,9 @@
     "migrate:images": "ts-node-dev --transpile-only src/scripts/migrate-image-urls.ts",
     "migrate:cloudinary": "ts-node-dev --transpile-only src/scripts/migrate-to-cloudinary.ts",
     "migrate:gcs": "ts-node-dev --transpile-only src/scripts/migrate-cloudinary-to-gcs.ts",
-    "backfill:delivery-dates": "ts-node-dev --transpile-only src/scripts/backfill-delivery-dates.ts"
+    "backfill:delivery-dates": "ts-node-dev --transpile-only src/scripts/backfill-delivery-dates.ts",
+    "localdb:snapshot": "ts-node-dev --transpile-only src/scripts/localdb-snapshot.ts",
+    "localdb:seed": "ts-node-dev --transpile-only src/scripts/localdb-seed.ts"
   },
   "dependencies": {
     "@getbrevo/brevo": "^6.0.2",
