@@ -20,6 +20,7 @@
  *   npm run backfill:delivery-dates -- --apply            # write all
  *   npm run backfill:delivery-dates -- --verify           # read-only check of everything written
  *   npm run backfill:delivery-dates -- --rollback         # undo every change not yet rolled back
+ *   … -- --only QF-154,QF-155 [--apply | --verify]        # only these order numbers (dry run, apply or verify)
  */
 import "dotenv/config";
 import mongoose from "mongoose";
@@ -56,11 +57,21 @@ export function planFor(r: OrderRow, cfg: DeliveryConfig): { plan?: Plan; skip?:
   return { plan: { row: r, key, date: slot.date, setDay: !hasDay } }; // deliveryDay only when missing
 }
 
-async function collect(db: mongoose.mongo.Db, cfg: DeliveryConfig) {
+async function collect(db: mongoose.mongo.Db, cfg: DeliveryConfig, only: string[] | null) {
+  // --only: the same NO_DATE query, narrowed to the listed order numbers
+  const query = only ? { $and: [NO_DATE, { orderNumber: { $in: only } }] } : NO_DATE;
   const rows = await db.collection<OrderRow>("orders")
-    .find(NO_DATE, { projection: { orderNumber: 1, createdAt: 1, updatedAt: 1, deliverySlot: 1, deliveryDay: 1, deliveryDate: 1 } })
+    .find(query, { projection: { orderNumber: 1, createdAt: 1, updatedAt: 1, deliverySlot: 1, deliveryDay: 1, deliveryDate: 1 } })
     .sort({ createdAt: 1, _id: 1 }).toArray();
   const plans: Plan[] = [], skips: Skip[] = [];
+  if (only) { // listed but not selected: say why (only the order number is read for these)
+    const exist = new Set((await db.collection("orders").find({ orderNumber: { $in: only } }, { projection: { orderNumber: 1, _id: 0 } }).toArray()).map(d => d.orderNumber));
+    const noDate = new Set(rows.map(r => r.orderNumber));
+    for (const n of only) {
+      if (!exist.has(n)) skips.push({ orderNumber: n, reason: "no such order" });
+      else if (!noDate.has(n)) skips.push({ orderNumber: n, reason: "already has a delivery date — not touched" });
+    }
+  }
   for (const r of rows) {
     try { const p = planFor(r, cfg); if (p.plan) plans.push(p.plan); else skips.push({ orderNumber: num(r), reason: p.skip! }); }
     catch (e) { skips.push({ orderNumber: num(r), reason: `error: ${(e as Error).message}` }); }
@@ -73,11 +84,12 @@ function printPlan(cfg: DeliveryConfig, plans: Plan[], skips: Skip[], verb: stri
   if (skips.length) { console.log(`Skipped — left unchanged (${skips.length}):`); for (const s of skips) console.log(`  ${s.orderNumber.padEnd(8)} ${s.reason}`); }
 }
 
-async function run(db: mongoose.mongo.Db, cfg: DeliveryConfig, apply: boolean, limit: number) {
-  const { rows, plans, skips } = await collect(db, cfg);
+async function run(db: mongoose.mongo.Db, cfg: DeliveryConfig, apply: boolean, limit: number, only: string[] | null) {
+  const { rows, plans, skips } = await collect(db, cfg, only);
   const todo = Number.isFinite(limit) ? plans.slice(0, limit) : plans;
   console.log(apply ? `MODE: --apply${Number.isFinite(limit) ? ` --limit ${limit}` : ""} (writing)` : "MODE: dry run (no changes)");
-  console.log(`Orders without a delivery date: ${rows.length} — would get a date: ${plans.length}, skipped: ${skips.length}${Number.isFinite(limit) ? `; this run: ${todo.length} (oldest first)` : ""}`);
+  if (only) console.log(`--only: ${only.length} order number(s): ${only.join(", ")}`);
+  console.log(`${only ? "Listed orders" : "Orders"} without a delivery date: ${rows.length} — would get a date: ${plans.length}, skipped: ${skips.length}${Number.isFinite(limit) ? `; this run: ${todo.length} (oldest first)` : ""}`);
   if (!apply) { printPlan(cfg, todo, skips, "→"); console.log(`${todo.length} orders would be updated. Run with --apply to write.`); return; }
 
   const orders = db.collection("orders"), log = db.collection(LOG), runId = new Date().toISOString();
@@ -97,7 +109,8 @@ async function run(db: mongoose.mongo.Db, cfg: DeliveryConfig, apply: boolean, l
   }
   console.log(`Updated ${done} of ${todo.length}.${failed.length ? ` Not updated: ${failed.length}` : ""}`);
   for (const f of failed) console.log(`  ${f.orderNumber.padEnd(8)} ${f.reason}`);
-  if (skips.length) console.log(`Skipped (unchanged): ${skips.length} — see the dry run for the list.`);
+  if (skips.length && only) { console.log(`Skipped — left unchanged (${skips.length}):`); for (const s of skips) console.log(`  ${s.orderNumber.padEnd(8)} ${s.reason}`); }
+  else if (skips.length) console.log(`Skipped (unchanged): ${skips.length} — see the dry run for the list.`);
 }
 
 async function rollback(db: mongoose.mongo.Db) {
@@ -125,8 +138,8 @@ async function rollback(db: mongoose.mongo.Db) {
 
 /** Read-only: every backfilled order (not rolled back) has a valid date on its delivery day, after
  *  the day it was placed, equal to what was logged; before the backfill it had no date; updatedAt unchanged. */
-async function verify(db: mongoose.mongo.Db, cfg: DeliveryConfig) {
-  const entries = await db.collection(LOG).find({ rolledBackAt: { $exists: false } }).toArray();
+async function verify(db: mongoose.mongo.Db, cfg: DeliveryConfig, only: string[] | null) {
+  const entries = await db.collection(LOG).find({ rolledBackAt: { $exists: false }, ...(only ? { orderNumber: { $in: only } } : {}) }).toArray();
   const docs = new Map((await db.collection<OrderRow>("orders").find({ _id: { $in: entries.map(e => e.orderId) } },
     { projection: { orderNumber: 1, createdAt: 1, updatedAt: 1, deliveryDay: 1, deliveryDate: 1 } }).toArray()).map(d => [String(d._id), d]));
   const problems: string[] = [];
@@ -146,16 +159,21 @@ async function verify(db: mongoose.mongo.Db, cfg: DeliveryConfig) {
     if (!hadNoDate) problems.push(`${n}: had a date before the backfill`);
     if (!sameUpdatedAt) problems.push(`${n}: updatedAt changed`);
   }
-  const stillWithout = await db.collection("orders").countDocuments(NO_DATE);
-  console.log(`MODE: --verify (read-only) — backfilled orders checked: ${entries.length}; problems: ${problems.length}; orders still without a date: ${stillWithout}`);
+  const stillWithout = await db.collection("orders").countDocuments(only ? { $and: [NO_DATE, { orderNumber: { $in: only } }] } : NO_DATE);
+  console.log(`MODE: --verify (read-only)${only ? ` --only ${only.join(",")}` : ""} — backfilled orders checked: ${entries.length}; problems: ${problems.length}; ${only ? "listed " : ""}orders still without a date: ${stillWithout}`);
   for (const p of problems) console.log(`  ✗ ${p}`);
+  if (only) { const logged = new Set(entries.map(e => String(e.orderNumber))); for (const n of only) if (!logged.has(n)) console.log(`  · ${n}: not changed by this script (nothing to check)`); }
   return problems.length;
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  const known = new Set(["--apply", "--rollback", "--verify", "--limit"]);
-  for (let i = 0; i < args.length; i++) { if (args[i] === "--limit") { i++; continue; } if (!known.has(args[i])) throw new Error(`Unknown option ${args[i]}`); }
+  const known = new Set(["--apply", "--rollback", "--verify", "--limit", "--only"]);
+  for (let i = 0; i < args.length; i++) { if (args[i] === "--limit" || args[i] === "--only") { i++; continue; } if (!known.has(args[i])) throw new Error(`Unknown option ${args[i]}`); }
+  const oi = args.indexOf("--only");
+  const only = oi >= 0 ? [...new Set(String(args[oi + 1] ?? "").split(",").map(x => x.trim()).filter(Boolean))] : null;
+  if (only && (!only.length || only.some(n => n.startsWith("--")))) throw new Error("--only needs order numbers, e.g. --only QF-154,QF-155");
+  if (only && args.includes("--rollback")) throw new Error("--only can't be used with --rollback (rollback undoes every logged change)");
   const li = args.indexOf("--limit"), limit = li >= 0 ? Number(args[li + 1]) : Infinity;
   if (li >= 0 && !(Number.isInteger(limit) && limit > 0)) throw new Error("--limit needs a whole number above 0");
   const modes = ["--apply", "--rollback", "--verify"].filter(m => args.includes(m));
@@ -170,8 +188,8 @@ async function main() {
   let code = 0;
   try {
     if (args.includes("--rollback")) await rollback(db);
-    else if (args.includes("--verify")) code = (await verify(db, cfg)) ? 1 : 0;
-    else await run(db, cfg, args.includes("--apply"), limit);
+    else if (args.includes("--verify")) code = (await verify(db, cfg, only)) ? 1 : 0;
+    else await run(db, cfg, args.includes("--apply"), limit, only);
   } finally { await mongoose.disconnect(); }
   process.exit(code);
 }
