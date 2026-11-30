@@ -10,7 +10,8 @@
     "seed": "ts-node-dev --transpile-only src/seed/seed.ts",
     "migrate:images": "ts-node-dev --transpile-only src/scripts/migrate-image-urls.ts",
     "migrate:cloudinary": "ts-node-dev --transpile-only src/scripts/migrate-to-cloudinary.ts",
-    "migrate:gcs": "ts-node-dev --transpile-only src/scripts/migrate-cloudinary-to-gcs.ts"
+    "migrate:gcs": "ts-node-dev --transpile-only src/scripts/migrate-cloudinary-to-gcs.ts",
+    "backfill:delivery-dates": "ts-node-dev --transpile-only src/scripts/backfill-delivery-dates.ts"
   },
   "dependencies": {
     "@getbrevo/brevo": "^6.0.2",
