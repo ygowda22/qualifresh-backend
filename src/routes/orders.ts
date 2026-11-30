@@ -6,6 +6,7 @@ import { authMiddleware, adminOnly, AuthRequest, customerIdFromToken } from "../
 import { priceOrderItems, computeTotals, MAX_QUANTITY } from "../config/pricing";
 import { Product } from "../models/Product";
 import { sendOrderConfirmation, sendAdminOrderNotification, sendOrderStatusUpdate } from "../services/email";
+import { resolveDeliverySlot } from "../config/delivery";
 
 const router = Router();
 
@@ -14,12 +15,17 @@ router.post("/", async (req, res) => {
   try {
     const {
       items, subtotal, deliveryCharge, total,
-      deliveryAddress, city, deliverySlot, notes,
+      deliveryAddress, city, notes,
       guestName, guestEmail, guestPhone, source,
     } = req.body; // any userId in the body is ignored — the account comes only from the login token
 
-    if (!items?.length || !deliveryAddress || !deliverySlot)
+    if (!items?.length || !deliveryAddress || !(req.body.deliverySlot || req.body.deliveryDay || req.body.deliveryDate))
       return res.status(400).json({ message: "Missing required fields" });
+
+    // Delivery day + date: only an upcoming slot from the delivery config (re-checked here, in India time)
+    const slot = await resolveDeliverySlot(req.body);
+    if (!slot.ok) return res.status(slot.status).json(slot.body);
+    const { deliverySlot } = slot.slot;
 
     // Items, prices and totals come from the database; a stale cart gets 409 PRICES_CHANGED.
     const priced = await priceOrderItems(items, { subtotal, total });
@@ -33,7 +39,7 @@ router.post("/", async (req, res) => {
       guestEmail:     userId ? undefined : guestEmail,
       guestPhone:     userId ? undefined : guestPhone,
       items: priced.items, subtotal: srvSubtotal, deliveryCharge: srvDelivery, total: srvTotal,
-      deliveryAddress, city: city || "Pune", deliverySlot, notes,
+      deliveryAddress, city: city || "Pune", ...slot.slot, notes,
       source: source === "whatsapp" ? "whatsapp" : "website",
     });
 

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { Order } from "../models/Order";
 import { customerIdFromToken } from "../middleware/auth";
 import { priceOrderItems } from "../config/pricing";
+import { resolveDeliverySlot, slotText } from "../config/delivery";
 
 const router = Router();
 
@@ -13,12 +14,16 @@ router.post("/", async (req, res) => {
   try {
     const {
       items, subtotal, deliveryCharge, total,
-      address, city, deliverySlot, notes,
+      address, city, notes,
       name, phone, email,
     } = req.body; // any userId in the body is ignored — the account comes only from the login token
 
-    if (!items?.length || !deliverySlot || !name || !phone || !city)
+    if (!items?.length || !(req.body.deliverySlot || req.body.deliveryDay || req.body.deliveryDate) || !name || !phone || !city)
       return res.status(400).json({ message: "Missing required fields" });
+
+    // Delivery day + date: only an upcoming slot from the delivery config (re-checked here, in India time)
+    const slot = await resolveDeliverySlot(req.body);
+    if (!slot.ok) return res.status(slot.status).json(slot.body);
 
     // Items, prices and totals come from the database; a stale cart gets 409 PRICES_CHANGED.
     const priced = await priceOrderItems(items, { subtotal, total });
@@ -35,7 +40,7 @@ router.post("/", async (req, res) => {
       // deliveryAddress is required at the schema level (shared with email orders) —
       // WhatsApp orders may omit it, so fall back to a placeholder rather than failing.
       deliveryAddress: address && String(address).trim() ? address : "Not provided",
-      city, deliverySlot, notes,
+      city, ...slot.slot, notes,
       source: "whatsapp",
     });
 
@@ -44,7 +49,7 @@ router.post("/", async (req, res) => {
       `\n\nTotal: ₹${srvTotal}` +
       `\n\nOrder: ${order.orderNumber}\nName: ${name}\nPhone: ${phone}` +
       (address && String(address).trim() ? `\nAddress: ${address}, ${city}` : `\nCity: ${city}`) +
-      `\nDelivery Slot: ${deliverySlot}`;
+      `\nDelivery Slot: ${slotText(slot.slot.deliverySlot, slot.slot.deliveryDate, slot.slot.deliveryWindow)}`;
     const whatsappMessageUrl = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(waMessage)}`;
 
     res.status(201).json({ orderId: order._id, orderNumber: order.orderNumber, whatsappMessageUrl });

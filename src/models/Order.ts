@@ -21,7 +21,10 @@ export interface IOrder extends Document {
   total: number;
   deliveryAddress: string;
   city: string;
-  deliverySlot: string;
+  deliverySlot: string;   // English day label, e.g. "Wednesday" (older orders: whatever was sent)
+  deliveryDay?: string;   // fixed key from the delivery config, e.g. "wednesday" (orders from Dec 2026 on)
+  deliveryDate?: string;  // "YYYY-MM-DD" in India time
+  deliveryWindow?: string;// time window of that day, only when the config has one
   notes?: string;
   status: "pending" | "confirmed" | "out_for_delivery" | "delivered" | "cancelled";
   source: "website" | "whatsapp";
@@ -61,6 +64,9 @@ const OrderSchema = new Schema<IOrder>(
     deliveryAddress:{ type: String, required: true },
     city:           { type: String, required: true },
     deliverySlot:   { type: String, required: true },
+    deliveryDay:    { type: String },
+    deliveryDate:   { type: String },
+    deliveryWindow: { type: String },
     notes:          { type: String },
     status:         { type: String, enum: ["pending","confirmed","out_for_delivery","delivered","cancelled"], default: "pending" },
     source:         { type: String, enum: ["website","whatsapp"], default: "website" },
