@@ -3,6 +3,7 @@ import express from "express";
 import cors from "cors";
 import path from "path";
 import { connectDB } from "./config/db";
+import { seedOrderCounter } from "./models/Order";
 import productsRouter  from "./routes/products";
 import authRouter      from "./routes/auth";
 import userAuthRouter  from "./routes/userAuth";
@@ -55,6 +56,11 @@ const PORT = process.env.PORT || 4000;
 
 const start = async () => {
   await connectDB(process.env.MONGO_URI as string);
+  // Order counter never behind the highest QF number (prints only when it had to be raised).
+  try {
+    const c = await seedOrderCounter();
+    if (c.before === null || c.after > c.before) console.log(`Order counter set to ${c.after} (was ${c.before ?? "missing"})`);
+  } catch (err) { console.error("Order counter check failed (orders still work)", err); }
   app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
 };
 
