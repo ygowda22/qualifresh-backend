@@ -34,7 +34,8 @@ type PriceResult =
  * and the totals on the server. The browser's prices/totals are only used to detect a stale cart:
  * if its subtotal or total is more than ₹1 off, nothing is stored and PRICES_CHANGED is returned.
  */
-export async function priceOrderItems(rawItems: unknown, client: { subtotal?: unknown; total?: unknown }): Promise<PriceResult> {
+/** opts.allowOutOfStock: admin-entered orders may include products with stock 0 (the website never does). */
+export async function priceOrderItems(rawItems: unknown, client: { subtotal?: unknown; total?: unknown }, opts: { allowOutOfStock?: boolean } = {}): Promise<PriceResult> {
   if (!Array.isArray(rawItems) || rawItems.length === 0) return { ok: false, status: 400, body: { message: "Missing required fields" } };
   const label = (i: any) => (i && typeof i.name === "string" && i.name.trim() ? `"${i.name.trim()}"` : "An item");
 
@@ -54,7 +55,7 @@ export async function priceOrderItems(rawItems: unknown, client: { subtotal?: un
       return { ok: false, status: 400, body: { message: `${p ? `"${p.name}"` : label(i)} is no longer available. Remove it to proceed.` } };
   }
   // Out of stock: same check and message as before this change.
-  const outOfStock = docs.filter((p: any) => p.stock === 0);
+  const outOfStock = opts.allowOutOfStock ? [] : docs.filter((p: any) => p.stock === 0);
   if (outOfStock.length)
     return { ok: false, status: 400, body: { message: `Out of stock: ${outOfStock.map((p: any) => p.name).join(", ")}. Remove to proceed.` } };
 

@@ -1,6 +1,10 @@
 import { Router } from "express";
 import mongoose from "mongoose";
-import { Order } from "../models/Order";
+import { Order, seedOrderCounter } from "../models/Order";
+import { Address } from "../models/Address";
+import { normalizeMobile, storedMobilePattern } from "../utils/phone";
+import { sanitizeText } from "../utils/sanitize";
+import { getDeliveryConfig, checkOrderedAt, checkDeliveryDate, deliveryFieldsFor, orderDateOf } from "../config/orderDates";
 import { User } from "../models/User";
 import { authMiddleware, adminOnly, AuthRequest, customerIdFromToken } from "../middleware/auth";
 import { priceOrderItems, computeTotals, MAX_QUANTITY } from "../config/pricing";
@@ -83,6 +87,7 @@ router.post("/", async (req, res) => {
 router.get("/", adminOnly, async (req: AuthRequest, res) => {
   try {
     const orders = await Order.find()
+      .select("+createdBy") // admin list only: "Added by admin" tag
       .populate("user", "name email phone")
       .sort({ createdAt: -1 })
       .limit(500);
@@ -299,6 +304,186 @@ router.patch("/:id/items", adminOnly, async (req: AuthRequest, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Failed to update order" });
+  }
+});
+
+// ═══ Admin-entered orders (WhatsApp / phone orders typed in by an admin) ═══════════════════
+// Prices and totals always come from the server (current product prices + the shared pricing rule);
+// anything price-like in the request is ignored. No emails are sent. Stock is never changed (same as
+// website orders); out-of-stock products are allowed. The order number comes from the shared counter.
+const OPEN_STATUSES = ["pending", "confirmed", "out_for_delivery"];
+const ADMIN_ORDER_SOURCES = ["whatsapp", "phone"];
+const ADMIN_ORDER_STATUSES = ["confirmed", "pending", "delivered"];
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const adminEmailOf = (req: AuthRequest) => req.user?.email || String(req.user?.id || "admin");
+const usableAddress = (a: unknown) => (typeof a === "string" && a.trim() && a.trim() !== "Not provided" ? a.trim() : "");
+const findAccountByMobile = (mobile: string) =>
+  User.findOne({ role: "user", isActive: { $ne: false }, phone: storedMobilePattern(mobile) }).select("name email phone address city").lean();
+
+// GET /api/orders/admin/customer?mobile= — who is this? Account (linked, locked name/mobile/email)
+// or guest (pre-filled from the number's latest guest order), plus their open orders (duplicate notice).
+router.get("/admin/customer", adminOnly, async (req: AuthRequest, res) => {
+  try {
+    const mobile = normalizeMobile(req.query.mobile);
+    if (!mobile) return res.status(400).json({ message: "Enter a 10-digit mobile number.", field: "customer.mobile" });
+    const rx = storedMobilePattern(mobile);
+    const account: any = await findAccountByMobile(mobile);
+    let prefill = { name: "", email: "", address: "", city: "" };
+    if (account) {
+      const last: any = await Order.findOne({ user: account._id }).sort({ createdAt: -1 }).select("deliveryAddress city").lean();
+      const saved: any = usableAddress(last?.deliveryAddress) ? null : await Address.findOne({ userId: account._id }).sort({ createdAt: -1 }).lean();
+      prefill = { name: account.name || "", email: account.email || "",
+        address: usableAddress(last?.deliveryAddress) || saved?.line1 || account.address || "", city: (usableAddress(last?.deliveryAddress) && last?.city) || saved?.city || account.city || "" };
+    } else {
+      const g: any = await Order.findOne({ user: { $exists: false }, guestPhone: rx }).sort({ createdAt: -1 }).select("guestName guestEmail deliveryAddress city").lean();
+      if (g) prefill = { name: g.guestName || "", email: g.guestEmail || "", address: usableAddress(g.deliveryAddress), city: g.city || "" };
+    }
+    const who: any[] = [{ guestPhone: rx }];
+    if (account) who.push({ user: account._id });
+    const open = await Order.find({ status: { $in: OPEN_STATUSES }, $or: who }).sort({ createdAt: -1 }).limit(50).select("orderNumber deliveryDate deliverySlot status").lean();
+    res.json({
+      mobile,
+      account: account ? { id: String(account._id), name: account.name, email: account.email, phone: account.phone } : null,
+      prefill,
+      openOrders: open.map((o: any) => ({ _id: String(o._id), orderNumber: o.orderNumber, deliveryDate: o.deliveryDate || "", deliverySlot: o.deliverySlot, status: o.status })),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to look up the customer" });
+  }
+});
+
+// POST /api/orders/admin — create an order for a customer who ordered by WhatsApp or phone.
+// Body: { customer: { name, mobile, email, address, city }, notes, orderedAt, deliveryDate, source,
+//         status, items: [{ productId, quantity, weightKg? }] }
+router.post("/admin", adminOnly, async (req: AuthRequest, res) => {
+  const bad = (message: string, field?: string) => res.status(400).json({ message, ...(field ? { field } : {}) });
+  try {
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return bad("Invalid request body");
+    const cfg = await getDeliveryConfig(), now = new Date();
+
+    // customer: an account with this mobile → linked (its name/mobile/email are used); else a guest
+    const c = body.customer && typeof body.customer === "object" && !Array.isArray(body.customer) ? body.customer : {};
+    const mobile = normalizeMobile(c.mobile);
+    if (!mobile) return bad("Enter a 10-digit mobile number.", "customer.mobile");
+    const account: any = await findAccountByMobile(mobile);
+    const name = sanitizeText(c.name, 100);
+    const email = typeof c.email === "string" ? c.email.trim().toLowerCase().slice(0, 200) : "";
+    if (!account) {
+      if (!name) return bad("Enter the customer's full name.", "customer.name");
+      if (email && !EMAIL_RE.test(email)) return bad("Enter a valid email address, or leave it empty.", "customer.email");
+    }
+    const address = sanitizeText(c.address, 500);
+    if (!address) return bad("Enter the delivery address.", "customer.address");
+    const city = sanitizeText(c.city, 100) || "Pune";
+    const notes = sanitizeText(body.notes, 1000);
+
+    const source = body.source ?? "whatsapp";
+    if (!ADMIN_ORDER_SOURCES.includes(source)) return bad("Source must be WhatsApp or Phone.", "source");
+    const status = body.status ?? "confirmed";
+    if (!ADMIN_ORDER_STATUSES.includes(status)) return bad("Status must be Confirmed, Pending or Delivered.", "status");
+
+    // dates: order date in the past (≤ 12 months), delivery date not before it
+    const orderedAt = checkOrderedAt(body.orderedAt, cfg, now);
+    if (!orderedAt.ok) return bad(orderedAt.message, "orderedAt");
+    const delivery = checkDeliveryDate(body.deliveryDate, orderDateOf({ orderedAt: orderedAt.value }, cfg), cfg, now);
+    if (!delivery.ok) return bad(delivery.message, "deliveryDate");
+
+    // items: product + quantity (+ weight for per-kg products); prices come from the database
+    const items = body.items;
+    if (!Array.isArray(items) || items.length === 0) return bad("An order needs at least one item.", "items");
+    if (items.length > MAX_EDIT_LINES) return bad(`An order can have at most ${MAX_EDIT_LINES} items.`, "items");
+    const seen = new Set<string>();
+    for (const [n, it] of items.entries()) {
+      const at = `items.${n}`;
+      if (!it || typeof it !== "object" || Array.isArray(it)) return bad(`Item ${n + 1} is invalid`, at);
+      if (typeof it.productId !== "string" || !mongoose.isValidObjectId(it.productId)) return bad(`Item ${n + 1}: choose a product`, `${at}.productId`);
+      if (seen.has(it.productId)) return bad(`A product appears twice in the order (item ${n + 1})`, `${at}.productId`);
+      seen.add(it.productId);
+      const q = it.quantity;
+      if (typeof q !== "number" || !Number.isInteger(q) || q < 1 || q > MAX_QUANTITY)
+        return bad(`Quantity must be a whole number from 1 to ${MAX_QUANTITY}`, `${at}.quantity`);
+      const w = it.weightKg;
+      if (w !== undefined && w !== null && (typeof w !== "number" || !Number.isFinite(w) || w < MIN_WEIGHT_KG || w > MAX_WEIGHT_KG || Math.abs(w * 100 - Math.round(w * 100)) > 1e-6))
+        return bad(`Weight must be between ${MIN_WEIGHT_KG} and ${MAX_WEIGHT_KG} kg, with up to 2 decimals`, `${at}.weightKg`);
+    }
+    const priced = await priceOrderItems(items.map((it: any) => ({ productId: it.productId, quantity: it.quantity })), {}, { allowOutOfStock: true });
+    if (!priced.ok) return res.status(priced.status).json(priced.body); // e.g. an inactive product
+    const units = new Map((await Product.find({ _id: { $in: [...seen] } }).select("priceUnit").lean()).map((p: any) => [String(p._id), p.priceUnit]));
+    const lines: any[] = [];
+    for (const [n, l] of priced.items.entries()) {
+      const w = items[n].weightKg;
+      if (typeof w !== "number") { lines.push(l); continue; }
+      if (units.get(String(l.productId)) !== "per_kg") return bad(`Item ${n + 1}: weight can only be set on items sold per kg`, `items.${n}.weightKg`);
+      lines.push({ ...l, weightKg: w });
+    }
+    const totals = computeTotals(lines);
+
+    const deliveryFields = deliveryFieldsFor(delivery.value, cfg);
+    const by = { adminId: new mongoose.Types.ObjectId(req.user!.id), email: adminEmailOf(req), at: now };
+    const doc = {
+      ...(account ? { user: account._id } : { guestName: name, guestPhone: mobile, ...(email ? { guestEmail: email } : {}) }),
+      items: lines, ...totals, deliveryAddress: address, city, ...deliveryFields, ...(notes ? { notes } : {}),
+      status, source, orderedAt: orderedAt.value, createdBy: by,
+      editHistory: [{ kind: "created", editedAt: now, editedBy: by.email, after: { items: lines, ...totals, ...deliveryFields, orderedAt: orderedAt.value, status, source } }],
+    };
+    let order;
+    try {
+      order = await Order.create(doc);
+    } catch (e: any) {
+      if (e?.code !== 11000 || !e?.keyPattern?.orderNumber) throw e;
+      await seedOrderCounter(); // the counter was behind the data: catch it up and try once more
+      order = await Order.create(doc);
+    }
+    const saved = await Order.findById(order._id).select("+createdBy").populate("user", "name email phone");
+    res.status(201).json(saved);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to create the order" });
+  }
+});
+
+// PATCH /api/orders/:id/delivery — admin: set or change the delivery date, on any status (also
+// delivered / cancelled, for corrections). Body: { deliveryDate, expectedUpdatedAt }. Any date not
+// before the order's order date and at most 1 year ahead. Atomic, with the same conflict check as
+// item edits, and recorded in editHistory.
+router.patch("/:id/delivery", adminOnly, async (req: AuthRequest, res) => {
+  const bad = (message: string, field?: string) => res.status(400).json({ message, ...(field ? { field } : {}) });
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: "Order not found" });
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return bad("Invalid request body");
+    for (const k of Object.keys(body)) if (k !== "deliveryDate" && k !== "expectedUpdatedAt") return bad(`Unknown field "${k}"`);
+    const { deliveryDate, expectedUpdatedAt } = body;
+    if (typeof expectedUpdatedAt !== "string" || isNaN(Date.parse(expectedUpdatedAt))) return bad("expectedUpdatedAt is required", "expectedUpdatedAt");
+
+    const order: any = await Order.findById(req.params.id).lean();
+    if (!order) return res.status(404).json({ message: "Order not found" });
+    const version: Date | undefined = order.updatedAt || order.createdAt;
+    if (!version || new Date(expectedUpdatedAt).getTime() !== new Date(version).getTime()) return res.status(409).json(CONFLICT);
+
+    const cfg = await getDeliveryConfig();
+    const d = checkDeliveryDate(deliveryDate, orderDateOf(order, cfg), cfg);
+    if (!d.ok) return bad(d.message, "deliveryDate");
+    const after = deliveryFieldsFor(d.value, cfg);
+    const before = {
+      deliverySlot: order.deliverySlot, ...(order.deliveryDay ? { deliveryDay: order.deliveryDay } : {}),
+      ...(order.deliveryDate ? { deliveryDate: order.deliveryDate } : {}), ...(order.deliveryWindow ? { deliveryWindow: order.deliveryWindow } : {}),
+    };
+    const unchanged = before.deliverySlot === after.deliverySlot && before.deliveryDay === after.deliveryDay
+      && before.deliveryDate === after.deliveryDate && (before.deliveryWindow || "") === (after.deliveryWindow || "");
+    if (unchanged) return res.json(await Order.findById(order._id).select("+createdBy").populate("user", "name email phone"));
+
+    const update: any = { $set: after, $push: { editHistory: { kind: "delivery", editedAt: new Date(), editedBy: adminEmailOf(req), before, after } } };
+    if (!after.deliveryWindow && order.deliveryWindow) update.$unset = { deliveryWindow: 1 };
+    const updated = await Order.findOneAndUpdate({ _id: order._id, updatedAt: order.updatedAt ?? { $exists: false } }, update, { new: true, runValidators: true })
+      .select("+createdBy").populate("user", "name email phone");
+    if (!updated) return res.status(409).json(CONFLICT);
+    res.json(updated);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to update the delivery date" });
   }
 });
 

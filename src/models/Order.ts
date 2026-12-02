@@ -27,18 +27,23 @@ export interface IOrder extends Document {
   deliveryWindow?: string;// time window of that day, only when the config has one
   notes?: string;
   status: "pending" | "confirmed" | "out_for_delivery" | "delivered" | "cancelled";
-  source: "website" | "whatsapp";
-  createdAt: Date;
+  source: "website" | "whatsapp" | "phone"; // "phone": entered by an admin for a phone order
+  createdAt: Date;                 // when the record was created (for admin-entered orders: the real entry time)
+  orderedAt?: Date;                // admin-entered orders only: when the customer ordered (may be earlier)
+  createdBy?: { adminId: mongoose.Types.ObjectId; email: string; at: Date }; // admin-entered orders only
   editHistory?: IOrderEdit[];
 }
 
 // Backend-only audit of admin item edits. select:false keeps it out of every query result,
 // so no API response (admin list, My Orders, …) ever contains it. Older orders simply have none.
+// kind: none = item edit (all older entries); "created" = order entered by an admin (after only);
+// "delivery" = delivery date changed (before/after hold the delivery fields).
 export interface IOrderEdit {
+  kind?: "created" | "delivery";
   editedAt: Date;
   editedBy: string;
-  before: { items: IOrderItem[]; subtotal: number; deliveryCharge: number; total: number };
-  after: { items: IOrderItem[]; subtotal: number; deliveryCharge: number; total: number };
+  before?: any;
+  after: any;
 }
 
 const OrderItemSchema = new Schema<IOrderItem>({
@@ -69,8 +74,11 @@ const OrderSchema = new Schema<IOrder>(
     deliveryWindow: { type: String },
     notes:          { type: String },
     status:         { type: String, enum: ["pending","confirmed","out_for_delivery","delivered","cancelled"], default: "pending" },
-    source:         { type: String, enum: ["website","whatsapp"], default: "website" },
-    editHistory:    { type: [{ _id: false, editedAt: Date, editedBy: String, before: Schema.Types.Mixed, after: Schema.Types.Mixed }], select: false, default: undefined },
+    source:         { type: String, enum: ["website","whatsapp","phone"], default: "website" },
+    orderedAt:      { type: Date },
+    // Hidden like editHistory: only the admin order list asks for it (never sent to customers).
+    createdBy:      { type: { _id: false, adminId: Schema.Types.ObjectId, email: String, at: Date }, select: false, default: undefined },
+    editHistory:    { type: [{ _id: false, kind: String, editedAt: Date, editedBy: String, before: Schema.Types.Mixed, after: Schema.Types.Mixed }], select: false, default: undefined },
   },
   { timestamps: true }
 );
@@ -83,6 +91,24 @@ async function getNextOrderNumber(): Promise<string> {
     { returnDocument: "after", upsert: true }
   );
   return `QF-${counter!.seq}`;
+}
+
+/**
+ * Make sure the shared counter is at least the highest QF-<n> in the whole database (never lowers
+ * it). Run at server start, and by the admin order route after a duplicate order number. Without
+ * this, a missing counter would restart at QF-1. Returns the counter before and after.
+ */
+export async function seedOrderCounter(): Promise<{ before: number | null; after: number }> {
+  const db = mongoose.connection.db!;
+  const [top] = await db.collection("orders").aggregate<{ n: number }>([
+    { $match: { orderNumber: { $regex: /^QF-\d+$/ } } },
+    { $project: { n: { $toLong: { $substrCP: ["$orderNumber", 3, 20] } } } },
+    { $sort: { n: -1 } }, { $limit: 1 },
+  ]).toArray();
+  const highest = Number(top?.n ?? 0);
+  const counters = db.collection<{ _id: string; seq: number }>("counters");
+  const before = await counters.findOneAndUpdate({ _id: "orderNumber" }, { $max: { seq: highest } }, { upsert: true, returnDocument: "before" });
+  return { before: before ? before.seq : null, after: Math.max(before?.seq ?? 0, highest) };
 }
 
 OrderSchema.pre("save", async function (next) {
