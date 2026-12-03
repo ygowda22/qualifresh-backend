@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "dist/server.js",
   "scripts": {
-    "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
+    "dev": "ts-node-dev --respawn --transpile-only src/dev.ts",
     "dev:local": "ts-node-dev --respawn --transpile-only src/local.ts",
     "build": "npx tsc",
     "test": "npx tsc && node --test \"test/**/*.test.js\"",
