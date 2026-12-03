@@ -3,6 +3,7 @@ import { Order } from "../models/Order";
 import { customerIdFromToken } from "../middleware/auth";
 import { priceOrderItems } from "../config/pricing";
 import { resolveDeliverySlot, slotText } from "../config/delivery";
+import { refuseIfPaused } from "../config/store";
 
 const router = Router();
 
@@ -12,6 +13,7 @@ const WHATSAPP_NUMBER = "917276369948";
 // WhatsApp message URL to redirect to. The frontend must not open WhatsApp until this responds.
 router.post("/", async (req, res) => {
   try {
+    if (await refuseIfPaused(res)) return; // admin Settings → ordering paused: nothing is saved
     const {
       items, subtotal, deliveryCharge, total,
       address, city, notes,
