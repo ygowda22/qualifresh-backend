@@ -152,6 +152,7 @@ const ADMIN_ROUTES = [
   ["PUT", "/api/testimonials/:id", k => ({ url: `/api/testimonials/${IDS.testimonial(k)}`, body: { name: `Edited ${k}`, message: "Edited" } })],
   ["DELETE", "/api/testimonials/:id", k => ({ url: `/api/testimonials/${IDS.testimonial(k)}` })],
   ["POST", "/api/upload", () => ({ form: () => fakeImageForm({ folder: "qualifresh-products" }) })],
+  ["PUT", "/api/store-settings", () => ({ body: { orderingEnabled: true } })], // true: other tests keep ordering ON
 ];
 
 async function callAdminRoute(base, route, k, token) {

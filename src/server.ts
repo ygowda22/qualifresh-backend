@@ -16,6 +16,7 @@ import farmsRouter      from "./routes/farms";
 import categoriesRouter from "./routes/categories";
 import testimonialsRouter from "./routes/testimonials";
 import deliverySlotsRouter from "./routes/deliverySlots";
+import storeSettingsRouter from "./routes/storeSettings";
 
 const app = express();
 
@@ -51,6 +52,7 @@ app.use("/api/farms",      farmsRouter);
 app.use("/api/categories", categoriesRouter);
 app.use("/api/testimonials", testimonialsRouter);
 app.use("/api/delivery-slots", deliverySlotsRouter); // public, read-only
+app.use("/api/store-settings", storeSettingsRouter); // GET public, PUT admin only
 
 const PORT = process.env.PORT || 4000;
 

@@ -11,12 +11,14 @@ import { priceOrderItems, computeTotals, MAX_QUANTITY } from "../config/pricing"
 import { Product } from "../models/Product";
 import { sendOrderConfirmation, sendAdminOrderNotification, sendOrderStatusUpdate } from "../services/email";
 import { resolveDeliverySlot } from "../config/delivery";
+import { refuseIfPaused } from "../config/store";
 
 const router = Router();
 
 // POST /api/orders — place order (public, guest or logged-in)
 router.post("/", async (req, res) => {
   try {
+    if (await refuseIfPaused(res)) return; // admin Settings → ordering paused: nothing is saved
     const {
       items, subtotal, deliveryCharge, total,
       deliveryAddress, city, notes,
