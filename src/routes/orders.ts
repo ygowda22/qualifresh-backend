@@ -92,7 +92,7 @@ router.get("/", adminOnly, async (req: AuthRequest, res) => {
       .select("+createdBy") // admin list only: "Added by admin" tag
       .populate("user", "name email phone")
       .sort({ createdAt: -1 })
-      .limit(500);
+      .limit(2000); // admin list: newest 2000 (live passed 500)
     res.json(orders);
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch orders" });
