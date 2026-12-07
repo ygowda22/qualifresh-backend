@@ -13,11 +13,12 @@ const { DEFAULT_DELIVERY_CONFIG: CFG, todayIn } = require("../dist/config/delive
 const NOW = new Date("2026-12-05T06:00:00Z");
 const PID = { tomato: "0000000000000000000000a1", pumpkin: "0000000000000000000000a2", basil: "0000000000000000000000a3", milk: "0000000000000000000000a4" };
 const PRODUCTS = [
-  { _id: PID.tomato, name: "Tomato", unit: "gm", priceUnit: "per_unit" },
-  { _id: PID.pumpkin, name: "Pumpkin", unit: "kg", priceUnit: "per_kg" },
-  { _id: PID.basil, name: "Basil", unit: "pt", priceUnit: "per_unit" },
-  { _id: PID.milk, name: "Milk", unit: "ml", priceUnit: "per_unit" },
+  { _id: PID.tomato, name: "Tomato", unit: "gm", priceUnit: "per_unit", category: "other" },
+  { _id: PID.pumpkin, name: "Pumpkin", unit: "kg", priceUnit: "per_kg", category: "other" },
+  { _id: PID.basil, name: "Basil", unit: "pt", priceUnit: "per_unit", category: "herb" },
+  { _id: PID.milk, name: "Milk", unit: "ml", priceUnit: "per_unit", category: "grain" },
 ];
+const CATEGORIES = [{ key: "other", label: "Vegetables" }, { key: "herb", label: " Fresh Herbs " }, { key: "grain", label: "Grains & Ghee" }, { key: "fruit", label: "Fruits" }];
 const PRICE = { tomato: 50, pumpkin: 80, basil: 40, milk: 30 };
 const USER_A = "0000000000000000000000b1";
 const USERS = [{ _id: USER_A, name: "Asha Account", phone: "+91 90000 00001", city: "Pune" }];
@@ -50,7 +51,7 @@ const ORDERS = [
   ord("QF-11", "2026-10-20", { ...W, items: [["tomato", 1], ["milk", 1]] }),
   ord("QF-12", "2026-11-01", { ...Q }), ord("QF-13", "2026-11-15", { ...Q }), ord("QF-14", "2026-11-28", { ...Q }),
 ];
-const prep = () => R.prepare(ORDERS, USERS, PRODUCTS, CFG);
+const prep = () => R.prepare(ORDERS, USERS, PRODUCTS, CFG, undefined, CATEGORIES);
 const filt = (q = {}) => { const p = R.parseFilters(q, "2026-12-05"); assert.ok(p.ok, p.message); return p.filters; };
 const report = (q, target = null) => R.buildReport(prep(), filt(q), { cfg: CFG, now: NOW, monthlyTarget: target });
 
@@ -125,7 +126,7 @@ describe("sales report maths (pure)", () => {
     const r = report();
     assert.deepEqual(r.recentOrders.map(o => [o.orderNumber, o.date]).slice(0, 4),
       [["QF-6", "2026-12-04"], ["QF-8", "2026-12-03"], ["QF-7", "2026-12-02"], ["QF-5", "2026-12-01"]]);
-    assert.equal(r.recentOrders.length, 8);
+    assert.equal(r.recentOrders.length, 9); // every order in the period (up to 50)
     assert.ok(r.recentOrders.some(o => o.status === "cancelled"), "recent orders show any status");
     // the cached date formatter agrees with todayIn() every 37 minutes across a year (incl. the midnight edges)
     const many = [];
@@ -160,7 +161,8 @@ describe("sales report maths (pure)", () => {
     const r = report({ product: PID.tomato });
     assert.equal(r.kpis.orders.value, 4);    // QF-2, QF-6, QF-13, QF-14
     assert.equal(r.kpis.revenue.value, 300); // QF-2's pumpkin line not counted
-    assert.deepEqual(r.products.byQuantity.map(p => p.name), ["Tomato"]);
+    // the product lists ignore the product filter (every product stays, the picked one is highlighted)
+    assert.deepEqual(r.products.byQuantity.map(p => p.name), ["Tomato", "Pumpkin", "Basil", "Milk"]);
     assert.deepEqual(r.filters.product, { id: PID.tomato, name: "Tomato" });
     assert.ok(!r.insights.some(i => ["topProduct", "drop", "rise"].includes(i.kind)));
     assert.equal(r.recentOrders.find(o => o.orderNumber === "QF-2").amount, 150);
@@ -228,7 +230,7 @@ describe("sales report maths (pure)", () => {
     assert.equal(R.kpiRows(P, f, "customers").rows.length, 6);
     assert.equal(R.kpiRows(P, f, "new").rows.length, 4);
     assert.deepEqual(R.kpiRows(P, f, "repeat").rows.map(x => x.name).sort(), ["Asha Account", "Quinn"]);
-    const top = R.buildReport(P, f, { cfg: CFG, now: NOW, monthlyTarget: null }).topCustomers;
+    const top = R.buildReport(P, f, { cfg: CFG, now: NOW, monthlyTarget: null }).customers;
     assert.equal(top[0].name, "Asha Account"); assert.equal(top[0].revenue, 400);
     for (const c of top) assert.match(c.key, /^[0-9a-f]{16}$/);
     assert.ok(!JSON.stringify(top).match(/9000000\d{3}/), "no phone in the customer rows");
@@ -259,7 +261,53 @@ describe("sales report maths (pure)", () => {
     const ms = Date.now() - t0;
     assert.ok(ms < 3000, `took ${ms} ms`);
   });
+  it("M16 click filters: category, day/week, status, customer — combine; each chart keeps its own bars", () => {
+    const P = prep(), rep = q => R.buildReport(P, filt(q), { cfg: CFG, now: NOW, monthlyTarget: null });
+    const base = rep();
+    // categories: labels trimmed, only those with products, in the given order, revenue per category
+    assert.deepEqual(base.categories.map(c => [c.key, c.label, c.revenue]), [["other", "Vegetables", 660], ["herb", "Fresh Herbs", 120], ["grain", "Grains & Ghee", 60]]);
+    assert.equal(base.products.byRevenue.find(p => p.name === "Basil").category, "herb");
+    // category: only orders with a herb line; only herb lines count; product lists narrowed; key unchanged
+    const herb = rep({ category: "herb" });
+    assert.deepEqual([herb.kpis.orders.value, herb.kpis.revenue.value], [2, 120]);
+    assert.deepEqual(herb.products.byQuantity.map(p => p.name), ["Basil"]);
+    assert.deepEqual(herb.categories, base.categories);
+    assert.deepEqual(herb.filters.category, { key: "herb", label: "Fresh Herbs" });
+    assert.equal(R.parseFilters({ category: "herb", product: PID.basil }, "2026-12-05").ok, false);
+    // day: one day; the revenue chart still has every day (the picked one highlighted by the page)
+    const day = rep({ day: "2026-12-02" });
+    assert.deepEqual([day.kpis.orders.value, day.kpis.revenue.value], [1, 80]);
+    assert.deepEqual(day.series, base.series);
+    assert.deepEqual(day.recentOrders.map(o => o.orderNumber), ["QF-7"]);
+    assert.ok(!day.insights.some(i => ["busiestDay", "drop", "rise"].includes(i.kind)));
+    const week = rep({ day: "2026-11-30", dayTo: "2026-12-05" });
+    assert.equal(week.kpis.orders.value, 4); // QF-5 (pending), QF-6, QF-7, QF-8 (pending)
+    // status: KPIs follow it; the donut keeps every status
+    const pend = rep({ status: "pending" });
+    assert.deepEqual([pend.kpis.orders.value, pend.kpis.revenue.value], [2, 220]);
+    assert.deepEqual(pend.statuses, base.statuses);
+    const canc = rep({ status: "cancelled" });
+    assert.deepEqual([canc.kpis.orders.value, canc.kpis.revenue.value], [0, 0]);
+    assert.deepEqual(canc.recentOrders.map(o => o.orderNumber), ["QF-4"]);
+    // customer: everything for that customer; the customer list keeps everyone
+    const asha = base.customers.find(c => c.name === "Asha Account");
+    const one = rep({ customer: asha.key });
+    assert.deepEqual([one.kpis.orders.value, one.kpis.revenue.value, one.kpis.customers.value], [2, 400, 1]);
+    assert.deepEqual(one.customers.map(c => c.key), base.customers.map(c => c.key));
+    assert.deepEqual(one.filters.customer, { key: asha.key, name: "Asha Account" });
+    assert.equal(R.customerCard(P, filt({ customer: asha.key, status: "confirmed" }), asha.key, { cfg: CFG, now: NOW }).period.orders, 1);
+    // combined: Mumbai + pending → QF-8 only; + a product it lacks → nothing
+    const mp = rep({ city: "mumbai", status: "pending" });
+    assert.deepEqual(mp.recentOrders.map(o => o.orderNumber), ["QF-8"]);
+    assert.equal(rep({ city: "mumbai", status: "pending", product: PID.tomato }).kpis.orders.value, 0);
+    // all customers and all products are returned (no top-N cut)
+    assert.equal(base.customers.length, 6);
+    assert.equal(base.products.byQuantity.length, 4);
+    // KPI lists follow every filter
+    assert.equal(R.kpiRows(P, filt({ status: "pending" }), "orders").rows.length, 2);
+  });
 });
+
 
 // ── routes ───────────────────────────────────────────────────────────────────
 const MONGO = process.env.TEST_MONGO_URL;
@@ -313,12 +361,13 @@ describe("admin dashboard routes (needs TEST_MONGO_URL)", { skip: !MONGO && "set
     const want = R.presetRange("thisWeek", today());
     assert.deepEqual([b.period, b.previous], [want.period, want.previous]);
     assert.deepEqual(b.cities.map(c => c.key), ["pune", "mumbai", "other"]);
-    for (const k of ["kpis", "insights", "series", "weekdays", "statuses", "products", "topCustomers", "newVsReturning", "winBack", "repeatCustomers", "packing", "recentOrders", "target", "generatedAt", "fewOrders"])
+    for (const k of ["kpis", "insights", "series", "weekdays", "statuses", "products", "categories", "customers", "newVsReturning", "winBack", "packing", "recentOrders", "target", "generatedAt", "fewOrders"])
       assert.ok(k in b, k);
   });
 
   it("D3 bad filters → 400; unknown customer → 404", async () => {
-    for (const q of ["preset=year", "city=Pune", "from=2026-01-01", "from=2026-02-30&to=2026-03-01", "product=xyz"])
+    for (const q of ["preset=year", "city=Pune", "from=2026-01-01", "from=2026-02-30&to=2026-03-01", "product=xyz", "status=lost", "day=2026-13-01", "from=2026-13-01&to=2026-12-01",
+      "day=2026-12-01&dayTo=2026-12-20", "customer=XYZ", "category=a%20b", `product=${H.IDS.product(0)}&category=herb`])
       assert.equal((await get(`/api/admin/dashboard?${q}`)).status, 400, q);
     assert.equal((await get("/api/admin/dashboard/orders")).status, 400);
     assert.equal((await get("/api/admin/dashboard/orders?kpi=profit")).status, 400);
@@ -329,7 +378,7 @@ describe("admin dashboard routes (needs TEST_MONGO_URL)", { skip: !MONGO && "set
   it("D4 real orders: same phone with/without +91 = one customer; Nashik counts as Other; cancelled excluded", async () => {
     const W3 = `from=${R.addDays(today(), -2)}&to=${today()}`; // just the 3 new orders (the harness orders are older)
     const b = (await get(`/api/admin/dashboard?${W3}`)).body;
-    const guest = b.topCustomers.find(c => c.name === "Route Guest");
+    const guest = b.customers.find(c => c.name === "Route Guest");
     assert.equal(guest.orders, 2); assert.equal(guest.revenue, 408);
     const other = (await get(`/api/admin/dashboard?${W3}&city=other`)).body;
     assert.equal(other.kpis.orders.value, 1);

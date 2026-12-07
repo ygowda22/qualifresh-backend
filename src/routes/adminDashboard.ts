@@ -1,5 +1,6 @@
 // Admin sales dashboard API (admin only). Mounted at /api/admin.
-//   GET /api/admin/dashboard?preset=…|from=&to=, city=, product=      → the whole dashboard
+//   GET /api/admin/dashboard?preset=…|from=&to=, city=, product=|category=, day=[&dayTo=], status=, customer=
+//                                                                     → the whole dashboard
 //   GET /api/admin/dashboard/orders?…&kpi=revenue|orders|aov|customers|new|repeat → rows behind a KPI tile
 //   GET /api/admin/dashboard/customer/:key?…                         → one customer card
 //   GET/PUT /api/admin/sales-target  { monthlyRevenueTarget: number | null }
@@ -13,6 +14,7 @@ import { Order } from "../models/Order";
 import { User } from "../models/User";
 import { Product } from "../models/Product";
 import { Setting } from "../models/Setting";
+import { Category } from "../models/Category";
 import { getDeliveryConfig, todayIn } from "../config/delivery";
 import { prepare, parseFilters, buildReport, kpiRows, customerCard, KPI_LISTS, type KpiList, type Keyer } from "../services/salesReport";
 
@@ -24,13 +26,14 @@ const keyer: Keyer = raw => createHmac("sha256", process.env.JWT_SECRET || "qf-d
 
 async function loadPrepared() {
   const cfg = await getDeliveryConfig();
-  const [orders, products] = await Promise.all([
+  const [orders, products, categories] = await Promise.all([
     Order.find({}, "orderNumber user guestName guestPhone items.productId items.name items.quantity items.price items.weightKg subtotal city status deliveryDay deliveryDate deliverySlot createdAt orderedAt").lean(),
-    Product.find({}, "name unit priceUnit").lean(),
+    Product.find({}, "name unit priceUnit category").lean(),
+    Category.find({}, "key label order").sort({ order: 1, _id: 1 }).lean(),
   ]);
   const userIds = [...new Set((orders as any[]).filter(o => o.user).map(o => String(o.user)))];
   const users = userIds.length ? await User.find({ _id: { $in: userIds } }, "name phone city").lean() : [];
-  return { cfg, P: prepare(orders as any[], users as any[], products as any[], cfg, keyer) };
+  return { cfg, P: prepare(orders as any[], users as any[], products as any[], cfg, keyer, categories as any[]) };
 }
 
 async function getTarget(): Promise<number | null> {
