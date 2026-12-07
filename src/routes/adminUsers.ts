@@ -2,6 +2,7 @@ import { Router } from "express";
 import { User } from "../models/User";
 import { adminOnly } from "../middleware/auth";
 import bcrypt from "bcryptjs";
+import { usersWithEnglishNames } from "../services/englishNames";
 
 const router = Router();
 
@@ -47,7 +48,7 @@ router.put("/:id", adminOnly, async (req, res) => {
 router.get("/", adminOnly, async (req, res) => {
   try {
     const users = await User.find({ role: "user" }).select("-password").sort({ createdAt: -1 });
-    res.json(users);
+    res.json(await usersWithEnglishNames(users)); // + nameEnglish / nameCorrection (admin display only)
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch users" });
   }

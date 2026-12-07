@@ -12,6 +12,7 @@ import { Product } from "../models/Product";
 import { sendOrderConfirmation, sendAdminOrderNotification, sendOrderStatusUpdate } from "../services/email";
 import { resolveDeliverySlot } from "../config/delivery";
 import { refuseIfPaused } from "../config/store";
+import { englishForNewOrder, storeEnglishForAccountOrder, withEnglishNames, withEnglishName, correctionsOrNone, resolveEnglish } from "../services/englishNames";
 
 const router = Router();
 
@@ -44,6 +45,7 @@ router.post("/", async (req, res) => {
       guestName:      userId ? undefined : guestName,
       guestEmail:     userId ? undefined : guestEmail,
       guestPhone:     userId ? undefined : guestPhone,
+      nameEnglish:    userId ? undefined : englishForNewOrder(guestName), // admin screens only; never fails the order
       items: priced.items, subtotal: srvSubtotal, deliveryCharge: srvDelivery, total: srvTotal,
       deliveryAddress, city: city || "Pune", ...slot.slot, notes,
       source: source === "whatsapp" ? "whatsapp" : "website",
@@ -62,6 +64,7 @@ router.post("/", async (req, res) => {
         customerEmail = account.email;
         customerName  = account.name;
         customerPhone = account.phone;
+        storeEnglishForAccountOrder(order._id, account.name); // not awaited, never throws
       }
     }
 
@@ -89,11 +92,11 @@ router.post("/", async (req, res) => {
 router.get("/", adminOnly, async (req: AuthRequest, res) => {
   try {
     const orders = await Order.find()
-      .select("+createdBy") // admin list only: "Added by admin" tag
+      .select("+createdBy +nameEnglish") // admin list only: "Added by admin" tag, English name
       .populate("user", "name email phone")
       .sort({ createdAt: -1 })
       .limit(2000); // admin list: newest 2000 (live passed 500)
-    res.json(orders);
+    res.json(await withEnglishNames(orders));
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch orders" });
   }
@@ -300,9 +303,9 @@ router.patch("/:id/items", adminOnly, async (req: AuthRequest, res) => {
       { _id: order._id, updatedAt: (order as any).updatedAt ?? { $exists: false }, status: { $in: EDITABLE_STATUSES } },
       { $set: { items: lines, subtotal: totals.subtotal, deliveryCharge: totals.deliveryCharge, total: totals.total }, $push: { editHistory: audit } },
       { new: true, runValidators: true }
-    ).populate("user", "name email phone");
+    ).select("+nameEnglish").populate("user", "name email phone");
     if (!updated) return res.status(409).json(CONFLICT);
-    res.json(updated);
+    res.json(await withEnglishName(updated));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Failed to update order" });
@@ -343,10 +346,13 @@ router.get("/admin/customer", adminOnly, async (req: AuthRequest, res) => {
     const who: any[] = [{ guestPhone: rx }];
     if (account) who.push({ user: account._id });
     const open = await Order.find({ status: { $in: OPEN_STATUSES }, $or: who }).sort({ createdAt: -1 }).limit(50).select("orderNumber deliveryDate deliverySlot status").lean();
+    // English name of the found customer (admin's correction for this mobile, else converted now)
+    const known = account ? account.name : prefill.name;
+    const nameEnglish = known ? resolveEnglish(String(known), "", (await correctionsOrNone([mobile])).get(mobile)).nameEnglish : "";
     res.json({
       mobile,
       account: account ? { id: String(account._id), name: account.name, email: account.email, phone: account.phone } : null,
-      prefill,
+      prefill, nameEnglish,
       openOrders: open.map((o: any) => ({ _id: String(o._id), orderNumber: o.orderNumber, deliveryDate: o.deliveryDate || "", deliverySlot: o.deliverySlot, status: o.status })),
     });
   } catch (err) {
@@ -426,6 +432,7 @@ router.post("/admin", adminOnly, async (req: AuthRequest, res) => {
     const by = { adminId: new mongoose.Types.ObjectId(req.user!.id), email: adminEmailOf(req), at: now };
     const doc = {
       ...(account ? { user: account._id } : { guestName: name, guestPhone: mobile, ...(email ? { guestEmail: email } : {}) }),
+      nameEnglish: englishForNewOrder(account ? account.name : name), // admin screens only; never fails the order
       items: lines, ...totals, deliveryAddress: address, city, ...deliveryFields, ...(notes ? { notes } : {}),
       status, source, orderedAt: orderedAt.value, createdBy: by,
       editHistory: [{ kind: "created", editedAt: now, editedBy: by.email, after: { items: lines, ...totals, ...deliveryFields, orderedAt: orderedAt.value, status, source } }],
@@ -438,8 +445,8 @@ router.post("/admin", adminOnly, async (req: AuthRequest, res) => {
       await seedOrderCounter(); // the counter was behind the data: catch it up and try once more
       order = await Order.create(doc);
     }
-    const saved = await Order.findById(order._id).select("+createdBy").populate("user", "name email phone");
-    res.status(201).json(saved);
+    const saved = await Order.findById(order._id).select("+createdBy +nameEnglish").populate("user", "name email phone");
+    res.status(201).json(await withEnglishName(saved));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Failed to create the order" });
@@ -475,14 +482,14 @@ router.patch("/:id/delivery", adminOnly, async (req: AuthRequest, res) => {
     };
     const unchanged = before.deliverySlot === after.deliverySlot && before.deliveryDay === after.deliveryDay
       && before.deliveryDate === after.deliveryDate && (before.deliveryWindow || "") === (after.deliveryWindow || "");
-    if (unchanged) return res.json(await Order.findById(order._id).select("+createdBy").populate("user", "name email phone"));
+    if (unchanged) return res.json(await withEnglishName(await Order.findById(order._id).select("+createdBy +nameEnglish").populate("user", "name email phone")));
 
     const update: any = { $set: after, $push: { editHistory: { kind: "delivery", editedAt: new Date(), editedBy: adminEmailOf(req), before, after } } };
     if (!after.deliveryWindow && order.deliveryWindow) update.$unset = { deliveryWindow: 1 };
     const updated = await Order.findOneAndUpdate({ _id: order._id, updatedAt: order.updatedAt ?? { $exists: false } }, update, { new: true, runValidators: true })
-      .select("+createdBy").populate("user", "name email phone");
+      .select("+createdBy +nameEnglish").populate("user", "name email phone");
     if (!updated) return res.status(409).json(CONFLICT);
-    res.json(updated);
+    res.json(await withEnglishName(updated));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Failed to update the delivery date" });

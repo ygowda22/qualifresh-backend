@@ -4,6 +4,8 @@ import { customerIdFromToken } from "../middleware/auth";
 import { priceOrderItems } from "../config/pricing";
 import { resolveDeliverySlot, slotText } from "../config/delivery";
 import { refuseIfPaused } from "../config/store";
+import { User } from "../models/User";
+import { englishForNewOrder, storeEnglishForAccountOrder } from "../services/englishNames";
 
 const router = Router();
 
@@ -38,6 +40,7 @@ router.post("/", async (req, res) => {
       guestName:   userId ? undefined : name,
       guestEmail:  userId ? undefined : email,
       guestPhone:  userId ? undefined : phone,
+      nameEnglish: userId ? undefined : englishForNewOrder(name), // admin screens only; never fails the order
       items: priced.items, subtotal: srvSubtotal, deliveryCharge: srvDelivery, total: srvTotal,
       // deliveryAddress is required at the schema level (shared with email orders) —
       // WhatsApp orders may omit it, so fall back to a placeholder rather than failing.
@@ -53,6 +56,11 @@ router.post("/", async (req, res) => {
       (address && String(address).trim() ? `\nAddress: ${address}, ${city}` : `\nCity: ${city}`) +
       `\nDelivery Slot: ${slotText(slot.slot.deliverySlot, slot.slot.deliveryDate, slot.slot.deliveryWindow)}`;
     const whatsappMessageUrl = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(waMessage)}`;
+
+    // Logged-in customer: the account's name in English, stored in the background (never delays or fails the order)
+    if (userId) User.findById(userId).select("name").lean()
+      .then((a: any) => { if (a?.name) storeEnglishForAccountOrder(order._id, a.name); })
+      .catch((err: any) => console.warn(`[nameEnglish] account not read: ${err?.message || err}`));
 
     res.status(201).json({ orderId: order._id, orderNumber: order.orderNumber, whatsappMessageUrl });
   } catch (err) {

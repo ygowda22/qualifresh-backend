@@ -16,6 +16,8 @@ import { Product } from "../models/Product";
 import { Setting } from "../models/Setting";
 import { Category } from "../models/Category";
 import { getDeliveryConfig, todayIn } from "../config/delivery";
+import { correctionsOrNone } from "../services/englishNames";
+import { safeEnglishName } from "../utils/nameEnglish";
 import { prepare, parseFilters, buildReport, kpiRows, customerCard, KPI_LISTS, type KpiList, type Keyer } from "../services/salesReport";
 
 const router = Router();
@@ -27,13 +29,16 @@ const keyer: Keyer = raw => createHmac("sha256", process.env.JWT_SECRET || "qf-d
 async function loadPrepared() {
   const cfg = await getDeliveryConfig();
   const [orders, products, categories] = await Promise.all([
-    Order.find({}, "orderNumber user guestName guestPhone items.productId items.name items.quantity items.price items.weightKg subtotal city status deliveryDay deliveryDate deliverySlot createdAt orderedAt").lean(),
+    Order.find({}, "orderNumber user guestName guestPhone nameEnglish items.productId items.name items.quantity items.price items.weightKg subtotal city status deliveryDay deliveryDate deliverySlot createdAt orderedAt").lean(),
     Product.find({}, "name unit priceUnit category").lean(),
     Category.find({}, "key label order").sort({ order: 1, _id: 1 }).lean(),
   ]);
   const userIds = [...new Set((orders as any[]).filter(o => o.user).map(o => String(o.user)))];
-  const users = userIds.length ? await User.find({ _id: { $in: userIds } }, "name phone city").lean() : [];
-  return { cfg, P: prepare(orders as any[], users as any[], products as any[], cfg, keyer, categories as any[]) };
+  const [users, corrections] = await Promise.all([
+    userIds.length ? User.find({ _id: { $in: userIds } }, "name phone city").lean() : Promise.resolve([]),
+    correctionsOrNone(), // admin corrections of English names (small collection), by mobile
+  ]);
+  return { cfg, P: prepare(orders as any[], users as any[], products as any[], cfg, keyer, categories as any[], { english: safeEnglishName, corrections }) };
 }
 
 async function getTarget(): Promise<number | null> {

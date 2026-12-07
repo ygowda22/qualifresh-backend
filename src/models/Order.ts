@@ -15,6 +15,7 @@ export interface IOrder extends Document {
   guestName?: string;
   guestEmail?: string;
   guestPhone?: string;
+  nameEnglish?: string;  // English (Latin) form of the customer's name at order time — admin screens only
   items: IOrderItem[];
   subtotal: number;
   deliveryCharge: number;
@@ -62,6 +63,9 @@ const OrderSchema = new Schema<IOrder>(
     guestName:      { type: String },
     guestEmail:     { type: String },
     guestPhone:     { type: String },
+    // Hidden like editHistory, so customers' order responses (My Orders) never contain it; the admin
+    // routes ask for it. Set when the order is created (utils/nameEnglish.ts); older orders have none.
+    nameEnglish:    { type: String, select: false },
     items:          [OrderItemSchema],
     subtotal:       { type: Number, required: true },
     deliveryCharge: { type: Number, required: true, default: 0 },

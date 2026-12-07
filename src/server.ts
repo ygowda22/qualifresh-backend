@@ -18,6 +18,7 @@ import testimonialsRouter from "./routes/testimonials";
 import deliverySlotsRouter from "./routes/deliverySlots";
 import storeSettingsRouter from "./routes/storeSettings";
 import adminDashboardRouter from "./routes/adminDashboard";
+import adminCustomerNamesRouter from "./routes/adminCustomerNames";
 
 const app = express();
 
@@ -49,6 +50,7 @@ app.use("/api/whatsapp-order", whatsappOrderRouter);
 app.use("/api/contact",     contactRouter);
 app.use("/api/upload",      uploadRouter);
 app.use("/api/admin/users", adminUsersRouter);
+app.use("/api/admin/customer-names", adminCustomerNamesRouter); // PUT: admin correction of a customer's English name
 app.use("/api/farms",      farmsRouter);
 app.use("/api/categories", categoriesRouter);
 app.use("/api/testimonials", testimonialsRouter);
