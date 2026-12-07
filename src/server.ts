@@ -17,6 +17,7 @@ import categoriesRouter from "./routes/categories";
 import testimonialsRouter from "./routes/testimonials";
 import deliverySlotsRouter from "./routes/deliverySlots";
 import storeSettingsRouter from "./routes/storeSettings";
+import adminDashboardRouter from "./routes/adminDashboard";
 
 const app = express();
 
@@ -53,6 +54,7 @@ app.use("/api/categories", categoriesRouter);
 app.use("/api/testimonials", testimonialsRouter);
 app.use("/api/delivery-slots", deliverySlotsRouter); // public, read-only
 app.use("/api/store-settings", storeSettingsRouter); // GET public, PUT admin only
+app.use("/api/admin", adminDashboardRouter);         // /dashboard…, /sales-target — admin only (each route)
 
 const PORT = process.env.PORT || 4000;
 
