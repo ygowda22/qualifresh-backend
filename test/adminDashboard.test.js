@@ -41,7 +41,7 @@ const ORDERS = [
   ord("QF-2", "2026-11-10", { user: USER_A, items: [["tomato", 3], ["pumpkin", 1, 2.5]] }),                                 // A's account, weighed line: 150 + 200
   ord("QF-3", "2026-11-20", { guestPhone: "9000000002", guestName: "Bala", city: "mumbai ", items: [["basil", 1]] }),
   ord("QF-4", "2026-11-25", { guestPhone: "9000000002", guestName: "Bala", city: "Mumbai", status: "cancelled", items: [["tomato", 10]] }),
-  ord("QF-5", "2026-12-01", { guestName: "Chitra", city: "Pnue", status: "pending", items: [["milk", 2]], createdAt: new Date("2026-11-30T19:00:00Z") }), // 1 Dec 00:30 India; no phone
+  ord("QF-5", "2026-12-01", { guestName: "Chitra", city: "Chennai", status: "pending", items: [["milk", 2]], createdAt: new Date("2026-11-30T19:00:00Z") }), // 1 Dec 00:30 India; no phone
   ord("QF-6", "2026-12-05", { guestPhone: "919000000001", guestName: "Asha G", status: "confirmed", items: [["tomato", 1]],
     createdAt: new Date("2026-12-05T05:00:00Z"), orderedAt: new Date("2026-12-03T20:00:00Z"), deliveryDay: "saturday", deliveryDate: "2026-12-05" }), // ordered 4 Dec 01:30 India
   ord("QF-7", "2026-12-02", { guestPhone: "9000000004", guestName: "Deepa", items: [["basil", 2]], deliveryDate: "2026-12-05" }), // delivered → not packed
@@ -93,9 +93,9 @@ describe("sales report maths (pure)", () => {
     assert.equal(R.normPhone("98765-43210"), "9876543210");
     assert.equal(R.normPhone("98765"), ""); assert.equal(R.normPhone(undefined), "");
     // one config list (config/cities.ts), case-insensitive "contains" on aliases; spellings seen in live data
-    for (const c of [" PUNE ", "Pune city", "pune 411001", "Pune - 411030", "Haveli Pune CT", "Gahunje Pune", "Gahunje"]) assert.equal(R.cityBucket(c), "pune", c);
-    for (const c of ["mumbai ", "South Mumbal", "Lower Parel", "Navi Mumbai", "Powai", "Powai,Mumbai"]) assert.equal(R.cityBucket(c), "mumbai", c);
-    for (const c of ["Pnue", "Chennai", "Thane", "Nashik", ""]) assert.equal(R.cityBucket(c), "other", c);
+    for (const c of [" PUNE ", "Pnue", "PUEN", "Poona", "Pune city", "pune 411001", "Pune - 411030", "Haveli Pune CT", "Gahunje Pune", "Gahunje"]) assert.equal(R.cityBucket(c), "pune", c);
+    for (const c of ["mumbai ", "Mumabi", "Bombay", "South Mumbal", "Lower Parel", "Navi Mumbai", "Powai", "Powai,Mumbai"]) assert.equal(R.cityBucket(c), "mumbai", c);
+    for (const c of ["Chennai", "Thane", "Nashik", ""]) assert.equal(R.cityBucket(c), "other", c);
     assert.deepEqual(R.cityOptions(), [{ key: "pune", label: "Pune" }, { key: "mumbai", label: "Mumbai" }, { key: "other", label: "Other" }]);
     // adding a city is one entry: the same rule with an extra city
     const { cityKeyOf } = require("../dist/config/cities");
@@ -239,6 +239,12 @@ describe("sales report maths (pure)", () => {
     assert.deepEqual(card.period, { from: "2026-11-06", to: "2026-12-05", orders: 2, spent: 400, avg: 200 });
     assert.deepEqual(card.items.map(i => [i.name, i.quantity, i.amount, i.times]), [["Tomato", 4, 200, 2], ["Pumpkin", 1, 200, 1]]);
     assert.equal(card.city, "Pune"); assert.equal(card.ordersEver, 3);
+    // city shows the list name, not the typed text: QF-5 typed "Chennai" → "Other"; QF-3 typed "mumbai " → "Mumbai"
+    const rows = R.buildReport(P, f, { cfg: CFG, now: NOW, monthlyTarget: null });
+    assert.equal(rows.recentOrders.find(o => o.orderNumber === "QF-5").city, "Other");
+    assert.equal(rows.recentOrders.find(o => o.orderNumber === "QF-3").city, "Mumbai");
+    assert.equal(rows.customers.find(c => c.name === "Chitra").city, "Other");
+    for (const c of rows.customers) assert.ok(["Pune", "Mumbai", "Other"].includes(c.city), c.city);
     assert.match(card.nudgeUrl, /^https:\/\/wa\.me\/919000000001\?text=Hi%20Asha%2C/);
     assert.equal(R.customerCard(P, f, "0".repeat(16), { cfg: CFG, now: NOW }), null);
     const oneOff = R.kpiRows(P, f, "customers").rows.find(x => x.name === "Chitra");

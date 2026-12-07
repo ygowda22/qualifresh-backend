@@ -14,6 +14,7 @@
 //   • Previous period = the same number of days just before (weeks shift 7 days; "this month" →
 //     the same days of last month, clipped to its end).
 //   • City: config/cities.ts — case-insensitive "contains" match on each city's aliases; no match → "other".
+//     Rows show that list's name ("Pune", "Mumbai", "Other"), never the typed text (e.g. "pune 411001" → "Pune").
 //   • Click filters (06-12-2026): day (one chart bar: a day, or a week via dayTo), status, category,
 //     product, customer. Category works like product (only its lines count; never both). Each chart
 //     ignores its OWN click filter (it keeps showing every bar/slice/row, the picked one highlighted);
@@ -22,7 +23,7 @@
 import { createHash } from "crypto";
 import { todayIn, upcomingSlots, isRealDate, type DeliveryConfig } from "../config/delivery";
 import { linePaise } from "../config/pricing";
-import { CITY_CONFIG, OTHER_CITY, cityKeyOf } from "../config/cities";
+import { CITY_CONFIG, OTHER_CITY, cityKeyOf, cityLabel } from "../config/cities";
 
 // ── calendar helpers ("YYYY-MM-DD", India dates) ───────────────────────────
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -182,7 +183,7 @@ const firstName = (name: string) => (name.trim().split(/\s+/)[0] || "there");
 // ── prepared data ───────────────────────────────────────────────────────────
 interface Line { pid: string; name: string; qty: number; amount: number; weightKg: number; cat: string }
 export interface Ord {
-  id: string; no: string; date: string; city: string; bucket: string; status: Status;
+  id: string; no: string; date: string; city: string; bucket: string; status: Status; // city = list name of bucket
   subtotal: number; lines: Line[]; cust: string; deliveryDay: string; deliveryDate: string; deliverySlot: string;
 }
 export interface Cust {
@@ -229,8 +230,9 @@ export function prepare(rawOrders: RawOrder[], users: RawUser[], products: RawPr
       const cat = String(prodById.get(pid)?.category || "");
       return { pid, name: String(l.name || ""), qty, amount: linePaise({ price: Number(l.price) || 0, quantity: qty, weightKg: typeof l.weightKg === "number" ? l.weightKg : undefined }) / 100, weightKg: w, cat };
     });
+    const bucket = cityBucket(o.city);
     const ord: Ord = {
-      id, no: String(o.orderNumber || ""), date, city: String(o.city || "").trim(), bucket: cityBucket(o.city), status,
+      id, no: String(o.orderNumber || ""), date, city: cityLabel(bucket), bucket, status,
       subtotal: Number(o.subtotal) || 0, lines, cust: raw,
       deliveryDay: String(o.deliveryDay || ""), deliveryDate: String(o.deliveryDate || ""), deliverySlot: String(o.deliverySlot || ""),
     };
