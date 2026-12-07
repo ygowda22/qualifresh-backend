@@ -42,7 +42,7 @@ export type Status = "pending" | "confirmed" | "out_for_delivery" | "delivered" 
 export const STATUSES: Status[] = ["pending", "confirmed", "out_for_delivery", "delivered", "cancelled"];
 export interface RawLine { productId?: unknown; name?: string; quantity?: number; price?: number; weightKg?: number | null }
 export interface RawOrder {
-  _id: unknown; orderNumber?: string; user?: unknown; guestName?: string; guestPhone?: string;
+  _id: unknown; orderNumber?: string; user?: unknown; guestName?: string; guestPhone?: string; nameEnglish?: string;
   items?: RawLine[]; subtotal?: number; city?: string; status?: string;
   deliveryDay?: string; deliveryDate?: string; deliverySlot?: string;
   createdAt?: Date | string; orderedAt?: Date | string | null;
@@ -188,6 +188,9 @@ export interface Ord {
 }
 export interface Cust {
   raw: string; key: string; phone: string; name: string; account: boolean;
+  nameEnglish: string;    // admin display only ("" = show the name once); `name` (as typed) is used for the nudge
+  nameCorrection: { by: string; at: Date } | null;
+  nameEnStored: string;   // guests: English name stored on the order whose name is used
   first: string | null;   // first non-cancelled order date, any city
   ords: Ord[];            // every order (all statuses), oldest first
 }
@@ -208,7 +211,13 @@ function indiaDate(tz: string, d: Date): string {
 }
 const dateOf = (o: RawOrder, tz: string) => { const d = o.orderedAt || o.createdAt; return d && !isNaN(new Date(d).getTime()) ? indiaDate(tz, new Date(d)) : ""; };
 
-export function prepare(rawOrders: RawOrder[], users: RawUser[], products: RawProduct[], cfg: DeliveryConfig, keyer: Keyer = defaultKeyer, categories: RawCategory[] = []): Prepared {
+/** English names for the admin display: converter + admin corrections by 10-digit mobile. Without it, nameEnglish = "". */
+export interface NameOptions {
+  english: (name: string) => string;
+  corrections: Map<string, { nameEnglish: string; by: string; at: Date }>;
+}
+
+export function prepare(rawOrders: RawOrder[], users: RawUser[], products: RawProduct[], cfg: DeliveryConfig, keyer: Keyer = defaultKeyer, categories: RawCategory[] = [], names?: NameOptions): Prepared {
   const userById = new Map(users.map(u => [String(u._id), u]));
   const prodById = new Map(products.map(p => [String(p._id), p]));
   const orders: Ord[] = [];
@@ -238,12 +247,13 @@ export function prepare(rawOrders: RawOrder[], users: RawUser[], products: RawPr
     };
     orders.push(ord);
     let c = customers.get(raw);
-    if (!c) { c = { raw, key: keyer(raw), phone, name: "", account: false, first: null, ords: [] }; customers.set(raw, c); }
+    if (!c) { c = { raw, key: keyer(raw), phone, name: "", account: false, nameEnglish: "", nameCorrection: null, nameEnStored: "", first: null, ords: [] }; customers.set(raw, c); }
     c.ords.push(ord);
     // Name: an account's name wins; otherwise the guest name on the latest order.
     if (u?.name) { c.name = String(u.name).trim(); c.account = true; }
     else if (!c.account && o.guestName && String(o.guestName).trim() && date >= (guestNameDate.get(raw) ?? "")) {
       c.name = String(o.guestName).trim(); guestNameDate.set(raw, date);
+      c.nameEnStored = typeof o.nameEnglish === "string" ? o.nameEnglish.trim() : "";
     }
   }
   orders.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.no.localeCompare(b.no, "en", { numeric: true })));
@@ -252,6 +262,10 @@ export function prepare(rawOrders: RawOrder[], users: RawUser[], products: RawPr
     c.ords.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.no.localeCompare(b.no, "en", { numeric: true })));
     c.first = c.ords.find(x => x.status !== "cancelled")?.date ?? null;
     if (!c.name) c.name = "Customer";
+    // English name: the admin's correction for the mobile → (guests) the stored one → converted now
+    const fix = c.phone ? names?.corrections.get(c.phone) : undefined;
+    if (fix?.nameEnglish) { c.nameEnglish = fix.nameEnglish; c.nameCorrection = { by: fix.by, at: fix.at }; }
+    else if (names) c.nameEnglish = (!c.account && c.nameEnStored) || names.english(c.name);
     byKey.set(c.key, c);
   }
   // Categories that have products (labels trimmed), in the Category collection's order.
@@ -345,13 +359,13 @@ export function packingDate(cfg: DeliveryConfig, now: Date): string {
 
 function custSummary(c: Cust) {
   const lastOrder = [...c.ords].reverse().find(o => o.status !== "cancelled") || c.ords[c.ords.length - 1];
-  return { key: c.key, name: c.name, city: lastOrder?.city || "", oneOff: c.raw.startsWith("o:") };
+  return { key: c.key, name: c.name, nameEnglish: c.nameEnglish, city: lastOrder?.city || "", oneOff: c.raw.startsWith("o:") };
 }
 
 function orderRow(P: Prepared, o: Ord, lp: LinePred) {
   const c = P.customers.get(o.cust)!;
   return {
-    id: o.id, orderNumber: o.no, date: o.date, customer: c.name, customerKey: c.key, city: o.city, status: o.status,
+    id: o.id, orderNumber: o.no, date: o.date, customer: c.name, customerEnglish: c.nameEnglish, customerKey: c.key, city: o.city, status: o.status,
     amount: amountOf(o, lp), items: o.lines.reduce((s, l) => s + l.qty, 0),
     deliveryDay: o.deliveryDay, deliveryDate: o.deliveryDate, deliverySlot: o.deliverySlot,
   };
@@ -504,7 +518,7 @@ export function buildReport(P: Prepared, f: Filters, opts: ReportOptions) {
     filters: {
       preset: f.preset, city: f.city, product: pid ? { id: pid, name: productName } : null,
       category: f.category ? { key: f.category, label: P.categories.find(c => c.key === f.category)?.label || f.category } : null,
-      day: f.day, status: f.status, customer: f.customer ? { key: f.customer, name: custPicked?.name || "Unknown customer" } : null,
+      day: f.day, status: f.status, customer: f.customer ? { key: f.customer, name: custPicked?.name || "Unknown customer", nameEnglish: custPicked?.nameEnglish || "" } : null,
     },
     cities: cityOptions(), categories,
     fewOrders: cur.count < FEW_ORDERS,
@@ -559,5 +573,7 @@ export function customerCard(P: Prepared, f: Filters, key: string, opts: { cfg: 
     period: { from: f.period.from, to: f.period.to, orders: inPeriod.length, spent, avg: inPeriod.length ? round2(spent / inPeriod.length) : 0 },
     items, orders: [...inPeriod].reverse().slice(0, 20).map(o => orderRow(P, o, lp)),
     nudgeUrl: c.phone ? nudgeUrl(c.phone, text) : null,
+    // "Name in English" on the card: saved for the mobile through this order (the latest); none without a mobile
+    nameCorrection: c.nameCorrection, nameOrderId: c.phone ? c.ords[c.ords.length - 1]?.id ?? null : null,
   };
 }

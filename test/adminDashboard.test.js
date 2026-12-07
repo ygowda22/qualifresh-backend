@@ -300,7 +300,7 @@ describe("sales report maths (pure)", () => {
     const one = rep({ customer: asha.key });
     assert.deepEqual([one.kpis.orders.value, one.kpis.revenue.value, one.kpis.customers.value], [2, 400, 1]);
     assert.deepEqual(one.customers.map(c => c.key), base.customers.map(c => c.key));
-    assert.deepEqual(one.filters.customer, { key: asha.key, name: "Asha Account" });
+    assert.deepEqual(one.filters.customer, { key: asha.key, name: "Asha Account", nameEnglish: "" }); // no name options in this pure test
     assert.equal(R.customerCard(P, filt({ customer: asha.key, status: "confirmed" }), asha.key, { cfg: CFG, now: NOW }).period.orders, 1);
     // combined: Mumbai + pending → QF-8 only; + a product it lacks → nothing
     const mp = rep({ city: "mumbai", status: "pending" });
