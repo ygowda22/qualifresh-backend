@@ -16,6 +16,7 @@ export interface IProduct extends Document {
   images: string[];
   imageUrl: string;
   imagePublicId: string;
+  newUntil?: Date | null; // NEW tag: shows until this moment (set only by the admin routes, config/newTag)
 }
 
 const ProductSchema = new Schema<IProduct>(
@@ -34,7 +35,8 @@ const ProductSchema = new Schema<IProduct>(
     tags: [{ type: String }],
     images: [{ type: String }],
     imageUrl: { type: String, default: "" },
-    imagePublicId: { type: String, default: "" }
+    imagePublicId: { type: String, default: "" },
+    newUntil: { type: Date } // no default: products without the tag are returned exactly as before
   },
   { timestamps: true }
 );

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { Product } from "../models/Product";
 import { adminOnly } from "../middleware/auth";
 import { cleanupImagesLater, imageUrlsOf } from "../services/imageCleanup";
+import { newUntilForSave } from "../config/newTag";
 
 const router = Router();
 
@@ -48,7 +49,9 @@ router.post("/", adminOnly, async (req, res) => {
     if (!req.body.quantityLabel || req.body.quantityLabel.trim() === "") {
       return res.status(400).json({ error: "quantityLabel is required" });
     }
-    const product = await Product.create(req.body);
+    const { newUntil: _ignored, showNewTag, ...fields } = req.body; // NEW tag: the server sets the date
+    const newUntil = newUntilForSave(showNewTag, null, true);
+    const product = await Product.create(newUntil ? { ...fields, newUntil } : fields);
     res.status(201).json(product);
   } catch (err) {
     console.error(err);
@@ -61,7 +64,12 @@ router.put("/:id", adminOnly, async (req, res) => {
   try {
     const before = await Product.findById(req.params.id).lean();
     if (!before) return res.status(404).json({ message: "Not found" });
-    const updated = await Product.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const { newUntil: _ignored, showNewTag, ...fields } = req.body; // NEW tag: the server sets the date
+    const newUntil = newUntilForSave(showNewTag, (before as { newUntil?: Date | null }).newUntil, false);
+    const update = newUntil === undefined ? fields
+      : newUntil === null ? { ...fields, $unset: { newUntil: 1 } }
+      : { ...fields, newUntil };
+    const updated = await Product.findByIdAndUpdate(req.params.id, update, { new: true });
     if (!updated) return res.status(404).json({ message: "Not found" });
     res.json(updated);
     // After the save: remove replaced/removed images (imageUrl + images[]) unless still used anywhere.
