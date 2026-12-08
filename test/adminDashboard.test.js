@@ -176,7 +176,8 @@ describe("sales report maths (pure)", () => {
     assert.deepEqual(w.usual, ["Tomato", "Basil"]);
     const text = "Hi Wasim! 👋\n\nWe've missed you at QualiFresh!\n\nIt's been 46 days since your last order, so we just wanted to check in and see if everything is okay, or if you have any feedback about our produce.\n\nLooking forward to serving you again.\nOrder anytime: https://qualifresh.in\n\nRohit\nQualiFresh";
     assert.equal(w.nudgeText, text);
-    assert.equal(w.nudgeUrl, `https://wa.me/919000000009?text=${encodeURIComponent(text)}`);
+    assert.equal(w.nudgeUrl, `https://api.whatsapp.com/send?phone=919000000009&text=${encodeURIComponent(text)}`);
+    assert.ok(!w.nudgeUrl.includes("wa.me"), "wa.me's redirect breaks 4-byte emoji");
     // the link carries the emoji as UTF-8 and the line breaks as %0A; it decodes back to the exact text
     assert.ok(w.nudgeUrl.includes("Hi%20Wasim!%20%F0%9F%91%8B%0A%0AWe've%20missed"), w.nudgeUrl);
     assert.ok(w.nudgeUrl.includes("https%3A%2F%2Fqualifresh.in%0A%0ARohit%0AQualiFresh"));
@@ -201,6 +202,24 @@ describe("sales report maths (pure)", () => {
     assert.equal(hi("राज कुमार"), "Hi राज! 👋");
     assert.equal(hi("ßara"), "Hi ßara! 👋", "no letter whose capital is two letters");
     assert.equal(hi("9 lives"), "Hi 9! 👋");
+  });
+
+  it("M9c 👋 survives for Korean, Hindi and English names: bytes F0 9F 91 8B in the text and in the link, decoded back intact", () => {
+    const hex = s => Buffer.from(s, "utf8").toString("hex").toUpperCase();
+    assert.equal(hex(R.WAVE), "F09F918B");
+    for (const [name, first] of [["천승용", "천승용"], ["राज कुमार", "राज"], ["arjun test", "Arjun"], ["Émile", "Émile"]]) {
+      const text = R.nudgeText(name, 30, "Rohit");
+      const line = text.split("\n")[0];
+      assert.equal(line, `Hi ${first}! \u{1F44B}`, name);
+      assert.ok(hex(line).endsWith("2120F09F918B"), `${name}: "! 👋" bytes`); // "! " + F0 9F 91 8B
+      assert.ok(!text.includes("�") && !/\p{Surrogate}/u.test(text), `${name}: no � / lone surrogate`);
+      const url = R.nudgeUrl("9000000001", text);
+      assert.ok(url.startsWith("https://api.whatsapp.com/send?phone=919000000001&text="), url);
+      assert.ok(url.includes("!%20%F0%9F%91%8B%0A%0A"), `${name}: emoji encoded as UTF-8 in the link`);
+      const back = new URL(url).searchParams.get("text");
+      assert.equal(back, text, `${name}: decodes back exactly`);
+      assert.ok(hex(back.split("\n")[0]).endsWith("F09F918B"));
+    }
   });
 
   it("M9b no Nudge when the last (non-cancelled) order is today: card and win-back row", () => {
@@ -284,7 +303,7 @@ describe("sales report maths (pure)", () => {
     assert.equal(rows.customers.find(c => c.name === "Chitra").city, "Other");
     for (const c of rows.customers) assert.ok(["Pune", "Mumbai", "Other"].includes(c.city), c.city);
     // card nudge: last non-cancelled order QF-6 (ordered 4 Dec India) → "1 day" on 5 Dec
-    assert.match(card.nudgeUrl, /^https:\/\/wa\.me\/919000000001\?text=Hi%20Asha!%20%F0%9F%91%8B%0A/);
+    assert.match(card.nudgeUrl, /^https:\/\/api\.whatsapp\.com\/send\?phone=919000000001&text=Hi%20Asha!%20%F0%9F%91%8B%0A/);
     assert.ok(decodeURIComponent(card.nudgeUrl).includes("It's been 1 day since your last order,"));
     assert.ok(decodeURIComponent(R.customerCard(P, f, top[0].key, { cfg: CFG, now: NOW, nudgeSignature: "Priya" }).nudgeUrl).endsWith("\n\nPriya\nQualiFresh"));
     assert.equal(R.customerCard(P, f, "0".repeat(16), { cfg: CFG, now: NOW }), null);
