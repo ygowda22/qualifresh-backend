@@ -340,13 +340,41 @@ function usualItems(P: Prepared, c: Cust): string[] {
     .slice(0, 2).map(([pid]) => name(pid).trim()).filter(Boolean);
 }
 
-/** WhatsApp nudge text (the owner's wording). */
-export function nudgeText(name: string, usual: string[], nextDelivery: string): string {
-  const hi = `Hi ${firstName(name)}, we've missed you at QualiFresh!`;
-  const tail = ` — next delivery ${dayDateText(nextDelivery)}. Order: qualifresh.in`;
-  if (usual.length >= 2) return `${hi} Your usual ${usual[0]} and ${usual[1]} are in this week${tail}`;
-  if (usual.length === 1) return `${hi} Your usual ${usual[0]} is in this week${tail}`;
-  return `${hi} Fresh harvest this week${tail}`;
+export const DEFAULT_NUDGE_SIGNATURE = "Rohit";
+export const MAX_NUDGE_SIGNATURE = 40;
+
+/** WhatsApp nudge text (the owner's exact wording). daysSince = whole days since the last non-cancelled order (India dates). */
+export function nudgeText(name: string, daysSince: number, signature: string): string {
+  const days = `${daysSince} day${daysSince === 1 ? "" : "s"}`;
+  return [
+    `Hi ${capitalLatin(firstName(name))}! 👋`,
+    "",
+    "We've missed you at QualiFresh!",
+    "",
+    `It's been ${days} since your last order, so we just wanted to check in and see if everything is okay, or if you have any feedback about our produce.`,
+    "",
+    "Looking forward to serving you again.",
+    "Order anytime: https://qualifresh.in",
+    "",
+    signature.trim() || DEFAULT_NUDGE_SIGNATURE,
+    "QualiFresh",
+  ].join("\n");
+}
+/** First letter upper-case when it is a Latin letter ("arjun" → "Arjun", "émile" → "Émile"); other scripts as typed. */
+function capitalLatin(word: string): string {
+  const [first = "", ...rest] = Array.from(word);
+  const up = first.toUpperCase();
+  return /^\p{Script=Latin}$/u.test(first) && Array.from(up).length === 1 ? up + rest.join("") : word;
+}
+/** Days since the customer's last non-cancelled order (all cities), or null when there is none. */
+function daysSinceLastLive(c: Cust, today: string): number | null {
+  const last = [...c.ords].reverse().find(live)?.date;
+  return last ? daysBetween(last, today) : null;
+}
+/** Nudge text, or null (no Nudge button) when there is no non-cancelled order or the last one is today. */
+function nudgeFor(c: Cust, today: string, signature: string | undefined): string | null {
+  const days = daysSinceLastLive(c, today);
+  return days === null || days <= 0 ? null : nudgeText(c.name, days, signature ?? DEFAULT_NUDGE_SIGNATURE);
 }
 export const nudgeUrl = (phone: string, text: string) => `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`;
 
@@ -372,7 +400,7 @@ function orderRow(P: Prepared, o: Ord, lp: LinePred) {
 }
 
 // ── the report ─────────────────────────────────────────────────────────────
-export interface ReportOptions { cfg: DeliveryConfig; now: Date; monthlyTarget: number | null }
+export interface ReportOptions { cfg: DeliveryConfig; now: Date; monthlyTarget: number | null; nudgeSignature?: string }
 
 export function buildReport(P: Prepared, f: Filters, opts: ReportOptions) {
   const { cfg, now } = opts;
@@ -447,7 +475,6 @@ export function buildReport(P: Prepared, f: Filters, opts: ReportOptions) {
   }
 
   // Win-back (City filter only; as of today)
-  const next = upcomingSlots(cfg, now)[0]?.date ?? addDays(today, 1);
   const quietBefore = addDays(today, -WIN_BACK_QUIET_DAYS); // last order on or before this date
   const winBack = [] as any[];
   for (const c of P.customers.values()) {
@@ -456,9 +483,10 @@ export function buildReport(P: Prepared, f: Filters, opts: ReportOptions) {
     const last = ords[ords.length - 1].date;
     if (last > quietBefore) continue;
     const usual = usualItems(P, c);
-    const text = nudgeText(c.name, usual, next);
+    const text = c.phone ? nudgeFor(c, today, opts.nudgeSignature) : null; // null if they ordered today (in another city)
     winBack.push({ ...custSummary(c), orders: ords.length, lastOrder: last, daysSince: daysBetween(last, today),
-      spent: round2(ords.reduce((s, o) => s + o.subtotal, 0)), usual, nudgeText: c.phone ? text : null, nudgeUrl: c.phone ? nudgeUrl(c.phone, text) : null });
+      spent: round2(ords.reduce((s, o) => s + o.subtotal, 0)), usual, nudgeText: text, nudgeUrl: c.phone && text ? nudgeUrl(c.phone, text) : null,
+      orderedToday: daysSinceLastLive(c, today) === 0 });
   }
   winBack.sort((a, b) => b.orders - a.orders || a.daysSince - b.daysSince);
 
@@ -549,7 +577,7 @@ export function kpiRows(P: Prepared, f: Filters, kpi: KpiList) {
 }
 
 /** Customer card: all-time facts + what they bought in the filtered period. null when the key is unknown. */
-export function customerCard(P: Prepared, f: Filters, key: string, opts: { cfg: DeliveryConfig; now: Date }) {
+export function customerCard(P: Prepared, f: Filters, key: string, opts: { cfg: DeliveryConfig; now: Date; nudgeSignature?: string }) {
   const c = P.byKey.get(key);
   if (!c) return null;
   const liveOrds = c.ords.filter(live);
@@ -564,15 +592,14 @@ export function customerCard(P: Prepared, f: Filters, key: string, opts: { cfg: 
     return { id: a.id, name: a.name, quantity: a.quantity, unit, qtyText: qtyText(a.quantity, unit, a.weighedKg), amount: a.revenue, times: a.orders };
   }).sort((a, b) => b.times - a.times || b.amount - a.amount);
   const today = todayIn(opts.cfg.timeZone, opts.now);
-  const next = upcomingSlots(opts.cfg, opts.now)[0]?.date ?? addDays(today, 1);
-  const text = nudgeText(c.name, usualItems(P, c), next);
+  const text = nudgeFor(c, today, opts.nudgeSignature);
   return {
     ...custSummary(c), customerSince: c.first, avgDaysBetweenOrders: avgGap,
     ordersEver: liveOrds.length, spentEver: round2(liveOrds.reduce((s, o) => s + o.subtotal, 0)),
     lastOrder: liveOrds[liveOrds.length - 1]?.date ?? null,
     period: { from: f.period.from, to: f.period.to, orders: inPeriod.length, spent, avg: inPeriod.length ? round2(spent / inPeriod.length) : 0 },
     items, orders: [...inPeriod].reverse().slice(0, 20).map(o => orderRow(P, o, lp)),
-    nudgeUrl: c.phone ? nudgeUrl(c.phone, text) : null,
+    nudgeUrl: c.phone && text ? nudgeUrl(c.phone, text) : null,
     // "Name in English" on the card: saved for the mobile through this order (the latest); none without a mobile
     nameCorrection: c.nameCorrection, nameOrderId: c.phone ? c.ords[c.ords.length - 1]?.id ?? null : null,
   };

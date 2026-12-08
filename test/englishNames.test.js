@@ -191,7 +191,7 @@ describe("English names in the API (needs TEST_MONGO_URL)", { skip: !MONGO && "s
     for (const o of (await adminList()).filter(x => x.user && x.user._id === String(H.IDS.cust1))) assert.equal(o.nameEnglish, "Minho Lee");
   });
 
-  it("A9 dashboard: customers carry nameEnglish; card has the correction + order id; nudge greets with the name as typed", async () => {
+  it("A9 dashboard: customers carry nameEnglish; card has the correction + order id; no nudge (ordered today)", async () => {
     const d = (await H.call(base, "GET", "/api/admin/dashboard?preset=last30", { token: ADMIN })).body;
     const kim = d.customers.find(c => c.name === "김유신");
     assert.equal(kim.nameEnglish, "Kim Yu-sin");
@@ -201,7 +201,8 @@ describe("English names in the API (needs TEST_MONGO_URL)", { skip: !MONGO && "s
     const card = (await H.call(base, "GET", `/api/admin/dashboard/customer/${lee.key}?preset=last30`, { token: ADMIN })).body;
     assert.equal(card.name, "이민호"); assert.equal(card.nameEnglish, "Minho Lee"); assert.equal(card.nameCorrection.by, "admin@qf.test");
     assert.match(card.nameOrderId, /^[0-9a-f]{24}$/);
-    assert.ok(decodeURIComponent(card.nudgeUrl).startsWith("https://wa.me/919111100001?text=Hi 이민호,"));
+    // this customer's orders were placed today in this test → no Nudge (the greeting "Hi 이민호! 👋" as typed is checked in adminDashboard M9)
+    assert.equal(card.nudgeUrl, null);
     const filtered = (await H.call(base, "GET", `/api/admin/dashboard?preset=last30&customer=${lee.key}`, { token: ADMIN })).body;
     assert.deepEqual(filtered.filters.customer, { key: lee.key, name: "이민호", nameEnglish: "Minho Lee" });
   });
