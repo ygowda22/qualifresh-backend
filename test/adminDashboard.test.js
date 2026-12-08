@@ -168,22 +168,60 @@ describe("sales report maths (pure)", () => {
     assert.equal(r.recentOrders.find(o => o.orderNumber === "QF-2").amount, 150);
   });
 
-  it("M9 win-back: 3+ orders, none in the last 21 days; nudge text with the usual items; City filter only", () => {
+  it("M9 win-back: 3+ orders, none in the last 21 days; nudge text (owner's wording, days since last order, signature); City filter only", () => {
     const r = report();
     assert.equal(r.winBack.length, 1);
     const w = r.winBack[0];
     assert.equal(w.name, "Wasim Khan"); assert.equal(w.orders, 3); assert.equal(w.lastOrder, "2026-10-20"); assert.equal(w.daysSince, 46);
     assert.deepEqual(w.usual, ["Tomato", "Basil"]);
-    const text = "Hi Wasim, we've missed you at QualiFresh! Your usual Tomato and Basil are in this week — next delivery Wednesday 9 Dec. Order: qualifresh.in";
+    const text = "Hi Wasim! 👋\n\nWe've missed you at QualiFresh!\n\nIt's been 46 days since your last order, so we just wanted to check in and see if everything is okay, or if you have any feedback about our produce.\n\nLooking forward to serving you again.\nOrder anytime: https://qualifresh.in\n\nRohit\nQualiFresh";
     assert.equal(w.nudgeText, text);
     assert.equal(w.nudgeUrl, `https://wa.me/919000000009?text=${encodeURIComponent(text)}`);
+    // the link carries the emoji as UTF-8 and the line breaks as %0A; it decodes back to the exact text
+    assert.ok(w.nudgeUrl.includes("Hi%20Wasim!%20%F0%9F%91%8B%0A%0AWe've%20missed"), w.nudgeUrl);
+    assert.ok(w.nudgeUrl.includes("https%3A%2F%2Fqualifresh.in%0A%0ARohit%0AQualiFresh"));
+    assert.equal(new URL(w.nudgeUrl).searchParams.get("text"), text);
+    // signature from Settings
+    const r2 = R.buildReport(prep(), filt(), { cfg: CFG, now: NOW, monthlyTarget: null, nudgeSignature: "Priya" });
+    assert.ok(r2.winBack[0].nudgeText.endsWith("\n\nPriya\nQualiFresh"));
     assert.ok(!r.winBack.some(x => x.name === "Quinn"), "ordered within 21 days");
     assert.equal(report({ city: "mumbai" }).winBack.length, 0);
     assert.equal(report({ preset: "thisWeek" }).winBack.length, 1, "not tied to the period");
     assert.ok(r.insights.some(i => i.kind === "winBack" && i.text.includes("tap Nudge")));
-    // wording without usual items / with one
-    assert.equal(R.nudgeText("Ravi Kumar", [], "2026-12-09"), "Hi Ravi, we've missed you at QualiFresh! Fresh harvest this week — next delivery Wednesday 9 Dec. Order: qualifresh.in");
-    assert.equal(R.nudgeText("Ravi", ["Okra"], "2026-12-12"), "Hi Ravi, we've missed you at QualiFresh! Your usual Okra is in this week — next delivery Saturday 12 Dec. Order: qualifresh.in");
+    // first name as typed; "1 day" singular; empty signature → default
+    assert.ok(R.nudgeText("  Ravi Kumar ", 1, "Rohit").startsWith("Hi Ravi! 👋\n\nWe've missed you at QualiFresh!\n\nIt's been 1 day since your last order,"));
+    assert.ok(R.nudgeText("ravi", 0, "Rohit").includes("It's been 0 days since"));
+    assert.ok(R.nudgeText("Ravi", 22, "  ").endsWith("\n\nRohit\nQualiFresh"));
+    // first letter capitalised for Latin letters only; other scripts as typed
+    const hi = n => R.nudgeText(n, 5, "Rohit").split("\n")[0];
+    assert.equal(hi("arjun test"), "Hi Arjun! 👋");
+    assert.equal(hi("émile"), "Hi Émile! 👋");
+    assert.equal(hi("mcDonald"), "Hi McDonald! 👋", "only the first letter changes");
+    assert.equal(hi("이민호"), "Hi 이민호! 👋");
+    assert.equal(hi("राज कुमार"), "Hi राज! 👋");
+    assert.equal(hi("ßara"), "Hi ßara! 👋", "no letter whose capital is two letters");
+    assert.equal(hi("9 lives"), "Hi 9! 👋");
+  });
+
+  it("M9b no Nudge when the last (non-cancelled) order is today: card and win-back row", () => {
+    const G = { guestPhone: "9000000077", guestName: "Gita" };
+    const extra = [
+      ord("QF-71", "2026-09-01", { ...G, city: "Mumbai" }), ord("QF-72", "2026-09-10", { ...G, city: "Mumbai" }), ord("QF-73", "2026-10-01", { ...G, city: "Mumbai" }),
+      ord("QF-74", "2026-12-05", { ...G, city: "Pune" }), // today, another city
+    ];
+    const P3 = R.prepare([...ORDERS, ...extra], USERS, PRODUCTS, CFG, undefined, CATEGORIES);
+    const row = R.buildReport(P3, filt({ city: "mumbai" }), { cfg: CFG, now: NOW, monthlyTarget: null }).winBack.find(w => w.name === "Gita");
+    assert.ok(row, "still a Mumbai win-back row");
+    assert.equal(row.nudgeUrl, null); assert.equal(row.nudgeText, null); assert.equal(row.orderedToday, true);
+    const card = R.customerCard(P3, filt(), row.key, { cfg: CFG, now: NOW });
+    assert.equal(card.nudgeUrl, null);
+    // a cancelled order today does not count: the Nudge stays, counted from the last real order
+    const P4 = R.prepare([...ORDERS, ...extra.slice(0, 3), ord("QF-75", "2026-12-05", { ...G, status: "cancelled" })], USERS, PRODUCTS, CFG, undefined, CATEGORIES);
+    const r4 = R.buildReport(P4, filt(), { cfg: CFG, now: NOW, monthlyTarget: null }).winBack.find(w => w.name === "Gita");
+    assert.equal(r4.orderedToday, false);
+    assert.ok(r4.nudgeText.includes("It's been 65 days since"));
+    // Wasim's row (last order 46 days ago) is not flagged
+    assert.equal(report().winBack[0].orderedToday, false);
   });
 
   it("M10 packing list: today on a delivery day, else the next; pending/confirmed/out-for-delivery only; City filter only", () => {
@@ -245,7 +283,10 @@ describe("sales report maths (pure)", () => {
     assert.equal(rows.recentOrders.find(o => o.orderNumber === "QF-3").city, "Mumbai");
     assert.equal(rows.customers.find(c => c.name === "Chitra").city, "Other");
     for (const c of rows.customers) assert.ok(["Pune", "Mumbai", "Other"].includes(c.city), c.city);
-    assert.match(card.nudgeUrl, /^https:\/\/wa\.me\/919000000001\?text=Hi%20Asha%2C/);
+    // card nudge: last non-cancelled order QF-6 (ordered 4 Dec India) → "1 day" on 5 Dec
+    assert.match(card.nudgeUrl, /^https:\/\/wa\.me\/919000000001\?text=Hi%20Asha!%20%F0%9F%91%8B%0A/);
+    assert.ok(decodeURIComponent(card.nudgeUrl).includes("It's been 1 day since your last order,"));
+    assert.ok(decodeURIComponent(R.customerCard(P, f, top[0].key, { cfg: CFG, now: NOW, nudgeSignature: "Priya" }).nudgeUrl).endsWith("\n\nPriya\nQualiFresh"));
     assert.equal(R.customerCard(P, f, "0".repeat(16), { cfg: CFG, now: NOW }), null);
     const oneOff = R.kpiRows(P, f, "customers").rows.find(x => x.name === "Chitra");
     assert.equal(oneOff.oneOff, true);
@@ -325,6 +366,7 @@ describe("admin dashboard routes (needs TEST_MONGO_URL)", { skip: !MONGO && "set
   const port = 4900 + (process.pid % 90);
   const get = (url, token = ADMIN) => H.call(base, "GET", url, { token });
   const putTarget = (body, token = ADMIN) => H.call(base, "PUT", "/api/admin/sales-target", { token, body });
+  const putSig = (body, token = ADMIN) => H.call(base, "PUT", "/api/admin/nudge-signature", { token, body });
   const today = () => todayIn("Asia/Kolkata");
 
   before(async () => {
@@ -346,7 +388,7 @@ describe("admin dashboard routes (needs TEST_MONGO_URL)", { skip: !MONGO && "set
   });
   after(async () => { if (api) await api.stop(); if (conn) { await db.dropDatabase(); await conn.close(); } });
 
-  const ROUTES = ["/api/admin/dashboard", "/api/admin/dashboard/orders?kpi=orders", "/api/admin/dashboard/customer/0123456789abcdef", "/api/admin/sales-target"];
+  const ROUTES = ["/api/admin/dashboard", "/api/admin/dashboard/orders?kpi=orders", "/api/admin/dashboard/customer/0123456789abcdef", "/api/admin/sales-target", "/api/admin/nudge-signature"];
 
   it("D1 only admins: no/garbage token 401; customer, User-with-role-admin, deleted and unknown admins 403", async () => {
     for (const url of ROUTES) {
@@ -357,6 +399,8 @@ describe("admin dashboard routes (needs TEST_MONGO_URL)", { skip: !MONGO && "set
     }
     for (const kind of ["no token", "customer token", "User with role admin", "deleted admin (new)"])
       assert.ok([401, 403].includes((await putTarget({ monthlyRevenueTarget: 5 }, T[kind])).status), kind);
+    for (const kind of ["no token", "customer token", "User with role admin", "deleted admin (new)"])
+      assert.ok([401, 403].includes((await putSig({ nudgeSignature: "X" }, T[kind])).status), kind);
     assert.equal(await db.collection("settings").countDocuments(), 0);
   });
 
@@ -395,7 +439,7 @@ describe("admin dashboard routes (needs TEST_MONGO_URL)", { skip: !MONGO && "set
     assert.match(guest.key, /^[0-9a-f]{20}$/);
     const card = await get(`/api/admin/dashboard/customer/${guest.key}?${W3}`);
     assert.equal(card.status, 200); assert.equal(card.body.period.orders, 2);
-    assert.match(card.body.nudgeUrl, /^https:\/\/wa\.me\/919123400001\?text=/);
+    assert.equal(card.body.nudgeUrl, null, "Route Guest's last order is today → no Nudge");
     for (const body of [b, card.body]) assert.ok(!JSON.stringify(body).includes("Secret Road"));
     const rows = await get(`/api/admin/dashboard/orders?${W3}&kpi=revenue`);
     assert.equal(rows.body.kind, "orders"); assert.equal(rows.body.rows.length, 2);
@@ -418,6 +462,33 @@ describe("admin dashboard routes (needs TEST_MONGO_URL)", { skip: !MONGO && "set
     assert.equal((await get("/api/admin/dashboard")).body.target.target, null);
     // the store switch document is untouched
     assert.equal(await db.collection("settings").countDocuments({ key: "store" }), 0);
+  });
+
+  it("D5b nudge signature: default Rohit → PUT validates/trims → used in the nudge → target kept → null resets", async () => {
+    assert.deepEqual((await get("/api/admin/nudge-signature")).body, { nudgeSignature: "Rohit", default: "Rohit" });
+    await putTarget({ monthlyRevenueTarget: 70000 });
+    for (const body of [{}, { nudgeSignature: "" }, { nudgeSignature: "   " }, { nudgeSignature: 5 }, { nudgeSignature: "A\nB" },
+      { nudgeSignature: "x".repeat(41) }, { nudgeSignature: "Priya", x: 1 }, ["Priya"]])
+      assert.equal((await putSig(body)).status, 400, JSON.stringify(body));
+    const r = await putSig({ nudgeSignature: "  Priya S  " });
+    assert.equal(r.status, 200); assert.deepEqual(r.body, { nudgeSignature: "Priya S", default: "Rohit" });
+    const doc = await db.collection("settings").findOne({ key: "sales" });
+    assert.equal(doc.nudgeSignature, "Priya S"); assert.equal(doc.monthlyRevenueTarget, 70000, "target untouched"); assert.equal(doc.updatedBy, "admin@qf.test");
+    // a guest whose last order was 3 days ago (typed in lower case)
+    await db.collection("orders").insertOne({ orderNumber: "QF-150", guestName: "sita route", guestPhone: "9123400009", items: [{ productId: H.IDS.product(2), name: "Test Product 2", slug: "test-product-2", quantity: 1, price: 102 }],
+      subtotal: 102, deliveryCharge: 50, total: 152, deliveryAddress: "x", city: "Pune", deliverySlot: "Wednesday", status: "delivered", source: "website",
+      createdAt: new Date(`${R.addDays(today(), -3)}T12:00:00+05:30`), updatedAt: new Date() });
+    const W4 = `from=${R.addDays(today(), -3)}&to=${today()}`;
+    const guest = (await get(`/api/admin/dashboard?${W4}`)).body.customers.find(c => c.name === "sita route");
+    const url = (await get(`/api/admin/dashboard/customer/${guest.key}?${W4}`)).body.nudgeUrl;
+    const txt = new URL(url).searchParams.get("text");
+    assert.ok(txt.endsWith("\n\nPriya S\nQualiFresh"));
+    assert.ok(txt.startsWith("Hi Sita! 👋\n\n")); assert.ok(txt.includes("It's been 3 days since"));
+    await db.collection("orders").deleteOne({ orderNumber: "QF-150" });
+    assert.equal((await putSig({ nudgeSignature: null })).body.nudgeSignature, "Rohit");
+    assert.equal((await db.collection("settings").findOne({ key: "sales" })).nudgeSignature, undefined);
+    assert.equal((await get("/api/admin/nudge-signature")).body.nudgeSignature, "Rohit");
+    await putTarget({ monthlyRevenueTarget: null });
   });
 
   it("D6 old routes still answer as before", async () => {

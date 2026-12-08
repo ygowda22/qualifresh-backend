@@ -4,6 +4,7 @@
 //   GET /api/admin/dashboard/orders?…&kpi=revenue|orders|aov|customers|new|repeat → rows behind a KPI tile
 //   GET /api/admin/dashboard/customer/:key?…                         → one customer card
 //   GET/PUT /api/admin/sales-target  { monthlyRevenueTarget: number | null }
+//   GET/PUT /api/admin/nudge-signature  { nudgeSignature: string }  (PUT null = back to the default)
 // The maths lives in services/salesReport.ts. Every call reads orders, the users they reference and
 // all products once (lean, projected) and computes in memory — fine for thousands of orders.
 // Customers are addressed by an opaque key (HMAC of the phone/account), never a raw phone in a URL.
@@ -18,7 +19,7 @@ import { Category } from "../models/Category";
 import { getDeliveryConfig, todayIn } from "../config/delivery";
 import { correctionsOrNone } from "../services/englishNames";
 import { safeEnglishName } from "../utils/nameEnglish";
-import { prepare, parseFilters, buildReport, kpiRows, customerCard, KPI_LISTS, type KpiList, type Keyer } from "../services/salesReport";
+import { prepare, parseFilters, buildReport, kpiRows, customerCard, KPI_LISTS, DEFAULT_NUDGE_SIGNATURE, MAX_NUDGE_SIGNATURE, type KpiList, type Keyer } from "../services/salesReport";
 
 const router = Router();
 
@@ -46,6 +47,11 @@ async function getTarget(): Promise<number | null> {
   return typeof doc?.monthlyRevenueTarget === "number" && doc.monthlyRevenueTarget > 0 ? doc.monthlyRevenueTarget : null;
 }
 
+async function getNudgeSignature(): Promise<string> {
+  const doc: any = await Setting.findOne({ key: "sales" }).lean();
+  return typeof doc?.nudgeSignature === "string" && doc.nudgeSignature.trim() ? doc.nudgeSignature.trim() : DEFAULT_NUDGE_SIGNATURE;
+}
+
 function filtersOr400(req: AuthRequest, res: any, now: Date, tz: string) {
   const parsed = parseFilters(req.query as Record<string, unknown>, todayIn(tz, now));
   if (!parsed.ok) { res.status(400).json({ message: parsed.message }); return null; }
@@ -58,9 +64,9 @@ router.get("/dashboard", adminOnly, async (req: AuthRequest, res) => {
     const cfg = await getDeliveryConfig();
     const f = filtersOr400(req, res, now, cfg.timeZone);
     if (!f) return;
-    const [{ P }, monthlyTarget] = await Promise.all([loadPrepared(), getTarget()]);
+    const [{ P }, monthlyTarget, nudgeSignature] = await Promise.all([loadPrepared(), getTarget(), getNudgeSignature()]);
     res.set("Cache-Control", "no-store");
-    res.json(buildReport(P, f, { cfg, now, monthlyTarget }));
+    res.json(buildReport(P, f, { cfg, now, monthlyTarget, nudgeSignature }));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Failed to load the dashboard" });
@@ -91,8 +97,8 @@ router.get("/dashboard/customer/:key", adminOnly, async (req: AuthRequest, res) 
     const cfg = await getDeliveryConfig();
     const f = filtersOr400(req, res, now, cfg.timeZone);
     if (!f) return;
-    const { P } = await loadPrepared();
-    const card = customerCard(P, f, req.params.key, { cfg, now });
+    const [{ P }, nudgeSignature] = await Promise.all([loadPrepared(), getNudgeSignature()]);
+    const card = customerCard(P, f, req.params.key, { cfg, now, nudgeSignature });
     if (!card) return res.status(404).json({ message: "Customer not found" });
     res.set("Cache-Control", "no-store");
     res.json(card);
@@ -130,6 +136,40 @@ router.put("/sales-target", adminOnly, async (req: AuthRequest, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Failed to save the sales target" });
+  }
+});
+
+router.get("/nudge-signature", adminOnly, async (_req: AuthRequest, res) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    res.json({ nudgeSignature: await getNudgeSignature(), default: DEFAULT_NUDGE_SIGNATURE });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load the nudge signature" });
+  }
+});
+
+// PUT accepts exactly { nudgeSignature: 1…40 characters, one line (trimmed) | null (back to the default) }.
+router.put("/nudge-signature", adminOnly, async (req: AuthRequest, res) => {
+  const body = req.body;
+  const raw = body?.nudgeSignature;
+  const v = typeof raw === "string" ? raw.trim() : raw;
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1 || !("nudgeSignature" in body)
+      || !(v === null || (typeof v === "string" && v.length >= 1 && v.length <= MAX_NUDGE_SIGNATURE && !/[\r\n]/.test(v))))
+    return res.status(400).json({ message: `Send only { nudgeSignature: one line of 1 to ${MAX_NUDGE_SIGNATURE} characters, or null for the default }` });
+  try {
+    const by = req.user?.email || req.user?.id || "admin";
+    await Setting.updateOne(
+      { key: "sales" },
+      v === null ? { $unset: { nudgeSignature: 1 }, $set: { updatedAt: new Date(), updatedBy: by } }
+                 : { $set: { nudgeSignature: v, updatedAt: new Date(), updatedBy: by } },
+      { upsert: true },
+    );
+    res.set("Cache-Control", "no-store");
+    res.json({ nudgeSignature: v ?? DEFAULT_NUDGE_SIGNATURE, default: DEFAULT_NUDGE_SIGNATURE });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to save the nudge signature" });
   }
 });
 

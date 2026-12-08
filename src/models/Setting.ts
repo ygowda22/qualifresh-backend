@@ -2,11 +2,13 @@ import mongoose, { Schema, Document } from "mongoose";
 
 // Site-wide settings, one document per key:
 //   { key: "store", orderingEnabled, updatedAt, updatedBy }  — a missing document (or field) means ordering is ON
-//   { key: "sales", monthlyRevenueTarget, updatedAt, updatedBy } — admin dashboard target (₹); missing = no target
+//   { key: "sales", monthlyRevenueTarget, nudgeSignature, updatedAt, updatedBy } — admin dashboard target (₹);
+//     missing target = no target; missing nudgeSignature = "Rohit" (DEFAULT_NUDGE_SIGNATURE)
 export interface ISetting extends Document {
   key:             string;
   orderingEnabled?: boolean;
   monthlyRevenueTarget?: number | null;
+  nudgeSignature?: string;
   updatedAt?:      Date;
   updatedBy?:      string;
 }
@@ -16,6 +18,7 @@ const SettingSchema = new Schema<ISetting>(
     key:             { type: String, required: true, unique: true },
     orderingEnabled: { type: Boolean },
     monthlyRevenueTarget: { type: Number },
+    nudgeSignature:  { type: String },
     updatedAt:       { type: Date },
     updatedBy:       { type: String },
   },
