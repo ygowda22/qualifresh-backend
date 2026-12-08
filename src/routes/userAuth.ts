@@ -134,7 +134,7 @@ router.get("/wishlist", authMiddleware, async (req: AuthRequest, res) => {
       path: "wishlist",
       model: Product,
       match: { isActive: true },
-      select: "_id name slug price imageUrl category quantityLabel stock priceUnit",
+      select: "_id name slug price imageUrl category quantityLabel stock priceUnit newUntil",
     });
     if (!user) return res.status(404).json({ message: "User not found" });
     res.json({ wishlist: user.wishlist });
