@@ -340,6 +340,8 @@ function usualItems(P: Prepared, c: Cust): string[] {
     .slice(0, 2).map(([pid]) => name(pid).trim()).filter(Boolean);
 }
 
+/** 👋 written as an escape, so the source file's encoding can never change it (UTF-8 bytes F0 9F 91 8B). */
+export const WAVE = "\u{1F44B}";
 export const DEFAULT_NUDGE_SIGNATURE = "Rohit";
 export const MAX_NUDGE_SIGNATURE = 40;
 
@@ -347,7 +349,7 @@ export const MAX_NUDGE_SIGNATURE = 40;
 export function nudgeText(name: string, daysSince: number, signature: string): string {
   const days = `${daysSince} day${daysSince === 1 ? "" : "s"}`;
   return [
-    `Hi ${capitalLatin(firstName(name))}! 👋`,
+    `Hi ${capitalLatin(firstName(name))}! ${WAVE}`,
     "",
     "We've missed you at QualiFresh!",
     "",
@@ -376,7 +378,10 @@ function nudgeFor(c: Cust, today: string, signature: string | undefined): string
   const days = daysSinceLastLive(c, today);
   return days === null || days <= 0 ? null : nudgeText(c.name, days, signature ?? DEFAULT_NUDGE_SIGNATURE);
 }
-export const nudgeUrl = (phone: string, text: string) => `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`;
+/** WhatsApp click-to-chat link: the WHOLE message through encodeURIComponent (UTF-8, so 👋 = %F0%9F%91%8B, line breaks = %0A).
+ *  Not wa.me: its redirect to api.whatsapp.com turns 4-byte characters such as 👋 into "�" (%EF%BF%BD) — checked 08-12-2026.
+ *  api.whatsapp.com/send directly keeps them and hands on to WhatsApp Web / the app. */
+export const nudgeUrl = (phone: string, text: string) => `https://api.whatsapp.com/send?phone=91${phone}&text=${encodeURIComponent(text)}`;
 
 /** Packing date: today if today is a delivery day, else the next delivery day. */
 export function packingDate(cfg: DeliveryConfig, now: Date): string {
