@@ -13,6 +13,7 @@ import { sendOrderConfirmation, sendAdminOrderNotification, sendOrderStatusUpdat
 import { resolveDeliverySlot } from "../config/delivery";
 import { refuseIfPaused } from "../config/store";
 import { englishForNewOrder, storeEnglishForAccountOrder, withEnglishNames, withEnglishName, correctionsOrNone, resolveEnglish } from "../services/englishNames";
+import { newReviewToken } from "../services/reviews";
 
 const router = Router();
 
@@ -39,6 +40,7 @@ router.post("/", async (req, res) => {
     if (!priced.ok) return res.status(priced.status).json(priced.body);
     const { subtotal: srvSubtotal, deliveryCharge: srvDelivery, total: srvTotal } = priced.totals;
     const userId = await customerIdFromToken(req);
+    const review = userId ? null : newReviewToken(); // guests only: lets this browser rate the order later
 
     const order = await Order.create({
       user:           userId || undefined,
@@ -49,6 +51,7 @@ router.post("/", async (req, res) => {
       items: priced.items, subtotal: srvSubtotal, deliveryCharge: srvDelivery, total: srvTotal,
       deliveryAddress, city: city || "Pune", ...slot.slot, notes,
       source: source === "whatsapp" ? "whatsapp" : "website",
+      ...(review ? review.fields : {}),
     });
 
     // Send emails (non-blocking). For a logged-in order, always use the account's own
@@ -81,7 +84,7 @@ router.post("/", async (req, res) => {
       items: priced.items, total: srvTotal, deliveryAddress, deliverySlot, notes,
     }).catch(console.error);
 
-    res.status(201).json({ success: true, orderNumber: order.orderNumber, orderId: order._id });
+    res.status(201).json({ success: true, orderNumber: order.orderNumber, orderId: order._id, ...(review ? { reviewToken: review.token } : {}) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Failed to place order" });

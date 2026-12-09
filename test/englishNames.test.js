@@ -81,7 +81,7 @@ describe("English names in the API (needs TEST_MONGO_URL)", { skip: !MONGO && "s
   it("A1 website checkout (guest): Korean name stored in English; customer reply unchanged", async () => {
     const r = await web({ guestName: "김유신", guestPhone: "9111100011", guestEmail: "" });
     assert.equal(r.status, 201);
-    assert.deepEqual(Object.keys(r.body).sort(), ["orderId", "orderNumber", "success"]);
+    assert.deepEqual(Object.keys(r.body).sort(), ["orderId", "orderNumber", "reviewToken", "success"]); // + reviewToken (guest, 09-12-2026)
     const o = await order(r.body.orderId);
     assert.equal(o.guestName, "김유신"); assert.equal(o.nameEnglish, "Kim Yu-sin");
   });

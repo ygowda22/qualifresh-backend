@@ -33,6 +33,8 @@ export interface IOrder extends Document {
   orderedAt?: Date;                // admin-entered orders only: when the customer ordered (may be earlier)
   createdBy?: { adminId: mongoose.Types.ObjectId; email: string; at: Date }; // admin-entered orders only
   editHistory?: IOrderEdit[];
+  reviewTokenHash?: string; // guest website/WhatsApp orders only: sha256 of the device's review token
+  reviewTokenExp?: Date;    // the review token stops working after this (30 days after the order)
 }
 
 // Backend-only audit of admin item edits. select:false keeps it out of every query result,
@@ -83,6 +85,10 @@ const OrderSchema = new Schema<IOrder>(
     // Hidden like editHistory: only the admin order list asks for it (never sent to customers).
     createdBy:      { type: { _id: false, adminId: Schema.Types.ObjectId, email: String, at: Date }, select: false, default: undefined },
     editHistory:    { type: [{ _id: false, kind: String, editedAt: Date, editedBy: String, before: Schema.Types.Mixed, after: Schema.Types.Mixed }], select: false, default: undefined },
+    // Customer reviews: hidden like editHistory, so no order response (admin list, My Orders) contains them.
+    // Only the hash is stored; the token itself lives only on the device that placed the order.
+    reviewTokenHash: { type: String, select: false },
+    reviewTokenExp:  { type: Date, select: false },
   },
   { timestamps: true }
 );
