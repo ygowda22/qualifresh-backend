@@ -6,6 +6,7 @@ import { resolveDeliverySlot, slotText } from "../config/delivery";
 import { refuseIfPaused } from "../config/store";
 import { User } from "../models/User";
 import { englishForNewOrder, storeEnglishForAccountOrder } from "../services/englishNames";
+import { newReviewToken } from "../services/reviews";
 
 const router = Router();
 
@@ -34,6 +35,7 @@ router.post("/", async (req, res) => {
     if (!priced.ok) return res.status(priced.status).json(priced.body);
     const { subtotal: srvSubtotal, deliveryCharge: srvDelivery, total: srvTotal } = priced.totals;
     const userId = await customerIdFromToken(req);
+    const review = userId ? null : newReviewToken(); // guests only: lets this browser rate the order later
 
     const order = await Order.create({
       user:        userId || undefined,
@@ -47,6 +49,7 @@ router.post("/", async (req, res) => {
       deliveryAddress: address && String(address).trim() ? address : "Not provided",
       city, ...slot.slot, notes,
       source: "whatsapp",
+      ...(review ? review.fields : {}),
     });
 
     const waMessage = "Hi QualiFresh! I'd like to order:\n" +
@@ -62,7 +65,7 @@ router.post("/", async (req, res) => {
       .then((a: any) => { if (a?.name) storeEnglishForAccountOrder(order._id, a.name); })
       .catch((err: any) => console.warn(`[nameEnglish] account not read: ${err?.message || err}`));
 
-    res.status(201).json({ orderId: order._id, orderNumber: order.orderNumber, whatsappMessageUrl });
+    res.status(201).json({ orderId: order._id, orderNumber: order.orderNumber, whatsappMessageUrl, ...(review ? { reviewToken: review.token } : {}) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Failed to place WhatsApp order" });

@@ -117,7 +117,8 @@ describe("order routes + GET /api/delivery-slots (needs TEST_MONGO_URL)", { skip
   it("website order: key + date saved, deliverySlot is the English label, response unchanged", async () => {
     const s = next("saturday");
     const r = await H.call(base, "POST", "/api/orders", { body: web({ deliveryDay: "saturday", deliveryDate: s.date, deliverySlot: "Samedi" }) });
-    assert.equal(r.status, 201); assert.deepEqual(Object.keys(r.body).sort(), ["orderId", "orderNumber", "success"]);
+    // guest order: + reviewToken (customer reviews, 09-12-2026); everything else unchanged
+    assert.equal(r.status, 201); assert.deepEqual(Object.keys(r.body).sort(), ["orderId", "orderNumber", "reviewToken", "success"]);
     const o = await byNumber(r.body.orderNumber);
     assert.deepEqual([o.deliveryDay, o.deliveryDate, o.deliverySlot, o.deliveryWindow], ["saturday", s.date, "Saturday", undefined]);
   });

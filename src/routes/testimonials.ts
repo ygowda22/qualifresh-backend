@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { Testimonial } from "../models/Testimonial";
+import { Review } from "../models/Review";
 import { adminOnly } from "../middleware/auth";
 import { sanitizeText } from "../utils/sanitize";
 import { cleanupImagesLater, imageUrlsOf } from "../services/imageCleanup";
@@ -17,7 +18,7 @@ function buildImages(input: any) {
     .filter((im: { url: string }) => im.url);
 }
 
-function buildBody(req: any) {
+export function buildBody(req: any) {
   return {
     name:      sanitizeText(req.body.name, 80),
     role:      sanitizeText(req.body.role, 80),
@@ -45,7 +46,8 @@ router.get("/", async (_req, res) => {
 // Admin: GET /api/testimonials/all — everything including inactive
 router.get("/all", adminOnly, async (_req, res) => {
   try {
-    const items = await Testimonial.find({}).sort({ sortOrder: 1, createdAt: -1 });
+    // + the review link and order number of testimonials made from a customer review ("Verified order · QF-x")
+    const items = await Testimonial.find({}).select("+review +orderNumber").sort({ sortOrder: 1, createdAt: -1 });
     res.json(items);
   } catch (err) {
     console.error(err);
@@ -75,9 +77,13 @@ router.put("/:id", adminOnly, async (req, res) => {
     if (!body.name || !body.message) {
       return res.status(400).json({ message: "name and message are required" });
     }
-    const before = await Testimonial.findById(req.params.id).lean();
+    const before: any = await Testimonial.findById(req.params.id).select("+review").lean();
+    // Made from a customer review: the customer's message and stars can't be changed by an edit.
+    if (before?.review) { body.message = before.message; body.rating = before.rating; }
     const item = await Testimonial.findByIdAndUpdate(req.params.id, body, { new: true });
     if (!item) return res.status(404).json({ message: "Not found" });
+    if (before?.review) // Active on/off keeps the review's status in step (Reviews → Published / hidden)
+      await Review.updateOne({ _id: before.review, testimonial: item._id }, { $set: { status: body.isActive ? "approved" : "hidden" } });
     res.json(item);
     cleanupImagesLater(imageUrlsOf(before), `testimonial ${item._id} update`);
   } catch (err) {
@@ -89,8 +95,10 @@ router.put("/:id", adminOnly, async (req, res) => {
 // Admin: DELETE /api/testimonials/:id
 router.delete("/:id", adminOnly, async (req, res) => {
   try {
-    const item = await Testimonial.findByIdAndDelete(req.params.id);
+    const item = await Testimonial.findByIdAndDelete(req.params.id).select("+review");
     if (!item) return res.status(404).json({ message: "Not found" });
+    if (item.review) // made from a review: the review becomes hidden (it can't be approved twice)
+      await Review.updateOne({ _id: item.review }, { $set: { status: "hidden", hiddenAt: new Date() }, $unset: { testimonial: 1 } });
     res.json({ message: "Deleted" });
     cleanupImagesLater(imageUrlsOf(item), `testimonial ${item._id} delete`);
   } catch (err) {
