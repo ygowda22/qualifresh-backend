@@ -178,6 +178,24 @@ describe("English names in the API (needs TEST_MONGO_URL)", { skip: !MONGO && "s
     assert.equal(await db.collection("customer_names").countDocuments({ mobile: { $in: ["", null] } }), 0);
   });
 
+  it("A7b numbers and . ' - / # ( ) allowed; other scripts, emoji and other symbols refused (message names the rule)", async () => {
+    const o = (await adminList()).find(x => x.orderNumber === "QF-900");
+    const before = await db.collection("customer_names").findOne({ mobile: "9111100009" });
+    for (const ok of ["Tower 24 1201", "Flat 3B/12 (Ravi)", "No.7 O'Brien-Smith #2", "24 Ravi", "José Müller"]) {
+      const r = await correct(o._id, ok);
+      assert.equal(r.status, 200, `${ok} → ${JSON.stringify(r.body)}`);
+      assert.equal(r.body.nameEnglish, ok);
+      assert.equal((await adminList()).find(x => x.orderNumber === "QF-900").nameEnglish, ok);
+    }
+    for (const badName of ["김유신 24", "राम 12", "王伟", "Ravi 😀", "Ravi@home", "Ravi_1", "Ravi & Co", "(Ravi)", "#12", "Ravi ١٢"]) {
+      const r = await correct(o._id, badName);
+      assert.equal(r.status, 400, badName);
+      assert.equal(r.body.message, "Use English letters and numbers only (spaces and . ' - / # are fine).");
+    }
+    // back to the name the later tests expect
+    assert.equal((await correct(o._id, before.nameEnglish)).status, 200);
+  });
+
   it("A8 Users list: nameEnglish (+ correction matched by the account phone)", async () => {
     let users = (await H.call(base, "GET", "/api/admin/users", { token: ADMIN })).body;
     let u = users.find(x => x._id === String(H.IDS.cust1));

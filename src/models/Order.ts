@@ -35,6 +35,9 @@ export interface IOrder extends Document {
   editHistory?: IOrderEdit[];
   reviewTokenHash?: string; // guest website/WhatsApp orders only: sha256 of the device's review token
   reviewTokenExp?: Date;    // the review token stops working after this (30 days after the order)
+  deliveryWaived?: boolean; // admin waived the delivery charge (Edit Order); admin screens only
+  ruleFreeDeliveryFrom?: number; // delivery rule in force when the order was placed (see the schema); admin only
+  ruleDeliveryCharge?: number;
 }
 
 // Backend-only audit of admin item edits. select:false keeps it out of every query result,
@@ -89,6 +92,14 @@ const OrderSchema = new Schema<IOrder>(
     // Only the hash is stored; the token itself lives only on the device that placed the order.
     reviewTokenHash: { type: String, select: false },
     reviewTokenExp:  { type: Date, select: false },
+    // Admin Edit Order → "Waive delivery charge": true = delivery ₹0 on purpose. Absent on every other
+    // order. Hidden so customers' responses (My Orders) never show it; the admin routes ask for it.
+    deliveryWaived:  { type: Boolean, select: false },
+    // The delivery rule (Store Info) in force when the order was placed: free-delivery amount + charge (₹).
+    // Set on every new order (website, WhatsApp popup, admin Add Order); Edit Order always uses it, never
+    // the current Store Info. Absent on older orders (they use 600 / 50, config/pricing.ts). Admin routes only.
+    ruleFreeDeliveryFrom: { type: Number, select: false },
+    ruleDeliveryCharge:   { type: Number, select: false },
   },
   { timestamps: true }
 );

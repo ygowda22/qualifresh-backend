@@ -56,6 +56,7 @@ describe("admin order editing (needs TEST_MONGO_URL)", { skip: !MONGO && "set TE
     assert.equal(t.status, 400); assert.match(t.body.message, /Unknown field "total"/);
   });
 
+  // makeOrder orders have no stored delivery rule = placed before Store Info → Edit Order uses 600 / 50
   it("A2: free-delivery threshold — below charges, exactly ₹600 free, above free, crossing both ways", async () => {
     const o = await makeOrder({ items: [{ productId: H.IDS.product(70), name: "Price 300", slug: "price-300", quantity: 1, price: 300 }] });
     const steps = [[1, 300, 50], [2, 600, 0], [3, 900, 0], [1, 300, 50]];

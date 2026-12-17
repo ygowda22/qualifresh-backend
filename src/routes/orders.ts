@@ -7,7 +7,7 @@ import { sanitizeText } from "../utils/sanitize";
 import { getDeliveryConfig, checkOrderedAt, checkDeliveryDate, deliveryFieldsFor, orderDateOf } from "../config/orderDates";
 import { User } from "../models/User";
 import { authMiddleware, adminOnly, AuthRequest, customerIdFromToken } from "../middleware/auth";
-import { priceOrderItems, computeTotals, MAX_QUANTITY } from "../config/pricing";
+import { priceOrderItems, computeTotals, orderDeliveryRule, orderRuleFields, MAX_QUANTITY } from "../config/pricing";
 import { Product } from "../models/Product";
 import { sendOrderConfirmation, sendAdminOrderNotification, sendOrderStatusUpdate } from "../services/email";
 import { resolveDeliverySlot } from "../config/delivery";
@@ -49,6 +49,7 @@ router.post("/", async (req, res) => {
       guestPhone:     userId ? undefined : guestPhone,
       nameEnglish:    userId ? undefined : englishForNewOrder(guestName), // admin screens only; never fails the order
       items: priced.items, subtotal: srvSubtotal, deliveryCharge: srvDelivery, total: srvTotal,
+      ...orderRuleFields(priced.rule), // Store Info rule now; Edit Order keeps using it (admin only)
       deliveryAddress, city: city || "Pune", ...slot.slot, notes,
       source: source === "whatsapp" ? "whatsapp" : "website",
       ...(review ? review.fields : {}),
@@ -95,7 +96,7 @@ router.post("/", async (req, res) => {
 router.get("/", adminOnly, async (req: AuthRequest, res) => {
   try {
     const orders = await Order.find()
-      .select("+createdBy +nameEnglish") // admin list only: "Added by admin" tag, English name
+      .select("+createdBy +nameEnglish +deliveryWaived +ruleFreeDeliveryFrom +ruleDeliveryCharge") // admin list only: "Added by admin" tag, English name, waived delivery
       .populate("user", "name email phone")
       .sort({ createdAt: -1 })
       .limit(2000); // admin list: newest 2000 (live passed 500)
@@ -222,9 +223,11 @@ router.patch("/:id/items", adminOnly, async (req: AuthRequest, res) => {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: "Order not found" });
     const body = req.body;
     if (!body || typeof body !== "object" || Array.isArray(body)) return bad("Invalid request body");
-    for (const k of Object.keys(body)) if (k !== "items" && k !== "expectedUpdatedAt") return bad(`Unknown field "${k}"`);
+    for (const k of Object.keys(body)) if (k !== "items" && k !== "expectedUpdatedAt" && k !== "deliveryWaived") return bad(`Unknown field "${k}"`);
     const { items, expectedUpdatedAt } = body;
     if (typeof expectedUpdatedAt !== "string" || isNaN(Date.parse(expectedUpdatedAt))) return bad("expectedUpdatedAt is required", "expectedUpdatedAt");
+    // optional: admin "Waive delivery charge" (missing = keep the order's current setting)
+    if (body.deliveryWaived !== undefined && typeof body.deliveryWaived !== "boolean") return bad("deliveryWaived must be true or false", "deliveryWaived");
     if (!Array.isArray(items) || items.length === 0) return bad("An order needs at least one item.", "items");
     if (items.length > MAX_EDIT_LINES) return bad(`An order can have at most ${MAX_EDIT_LINES} items.`, "items");
 
@@ -248,7 +251,7 @@ router.patch("/:id/items", adminOnly, async (req: AuthRequest, res) => {
         return bad(`Weight must be between ${MIN_WEIGHT_KG} and ${MAX_WEIGHT_KG} kg, with up to 2 decimals`, `${at}.weightKg`);
     }
 
-    const order = await Order.findById(req.params.id);
+    const order = await Order.findById(req.params.id).select("+deliveryWaived +ruleFreeDeliveryFrom +ruleDeliveryCharge");
     if (!order) return res.status(404).json({ message: "Order not found" });
     if (!EDITABLE_STATUSES.includes(order.status)) {
       const label = NOT_EDITABLE_LABEL[order.status] || "This";
@@ -294,19 +297,26 @@ router.patch("/:id/items", adminOnly, async (req: AuthRequest, res) => {
       }
     }
 
-    const totals = computeTotals(lines);
-    const snapshot = (o: any) => ({
+    // Delivery: the order's OWN stored rule (never the current Store Info): free from its free-delivery
+    // amount, below it its own charge; ₹0 when waived. Older orders without a stored rule: 600 / 50.
+    const wasWaived = (order as any).deliveryWaived === true;
+    const waived = typeof body.deliveryWaived === "boolean" ? body.deliveryWaived : wasWaived;
+    const totals = computeTotals(lines, orderDeliveryRule(order as any), { waived });
+    const snapshot = (o: any, w: boolean) => ({
       items: o.items.map((l: any) => ({ ...(l.productId ? { productId: l.productId } : {}), name: l.name, slug: l.slug, quantity: l.quantity, price: l.price, ...(typeof l.weightKg === "number" ? { weightKg: l.weightKg } : {}) })),
       subtotal: o.subtotal, deliveryCharge: o.deliveryCharge, total: o.total,
+      ...(w ? { deliveryWaived: true } : {}),
     });
-    const audit = { editedAt: new Date(), editedBy: req.user?.email || String(req.user?.id || "admin"), before: snapshot(order), after: snapshot({ items: lines, ...totals }) };
+    const audit = { editedAt: new Date(), editedBy: req.user?.email || String(req.user?.id || "admin"), before: snapshot(order, wasWaived), after: snapshot({ items: lines, ...totals }, waived) };
 
     // Atomic: only if nobody changed the order (or its status) since it was loaded.
+    // Not waived → the field is removed, so the order looks exactly like one that never was.
     const updated = await Order.findOneAndUpdate(
       { _id: order._id, updatedAt: (order as any).updatedAt ?? { $exists: false }, status: { $in: EDITABLE_STATUSES } },
-      { $set: { items: lines, subtotal: totals.subtotal, deliveryCharge: totals.deliveryCharge, total: totals.total }, $push: { editHistory: audit } },
+      { $set: { items: lines, subtotal: totals.subtotal, deliveryCharge: totals.deliveryCharge, total: totals.total, ...(waived ? { deliveryWaived: true } : {}) },
+        ...(waived ? {} : { $unset: { deliveryWaived: 1 } }), $push: { editHistory: audit } },
       { new: true, runValidators: true }
-    ).select("+nameEnglish").populate("user", "name email phone");
+    ).select("+nameEnglish +deliveryWaived +ruleFreeDeliveryFrom +ruleDeliveryCharge").populate("user", "name email phone");
     if (!updated) return res.status(409).json(CONFLICT);
     res.json(await withEnglishName(updated));
   } catch (err) {
@@ -429,14 +439,14 @@ router.post("/admin", adminOnly, async (req: AuthRequest, res) => {
       if (units.get(String(l.productId)) !== "per_kg") return bad(`Item ${n + 1}: weight can only be set on items sold per kg`, `items.${n}.weightKg`);
       lines.push({ ...l, weightKg: w });
     }
-    const totals = computeTotals(lines);
+    const totals = computeTotals(lines, priced.rule); // Store Info rule (weights may change the subtotal)
 
     const deliveryFields = deliveryFieldsFor(delivery.value, cfg);
     const by = { adminId: new mongoose.Types.ObjectId(req.user!.id), email: adminEmailOf(req), at: now };
     const doc = {
       ...(account ? { user: account._id } : { guestName: name, guestPhone: mobile, ...(email ? { guestEmail: email } : {}) }),
       nameEnglish: englishForNewOrder(account ? account.name : name), // admin screens only; never fails the order
-      items: lines, ...totals, deliveryAddress: address, city, ...deliveryFields, ...(notes ? { notes } : {}),
+      items: lines, ...totals, ...orderRuleFields(priced.rule), deliveryAddress: address, city, ...deliveryFields, ...(notes ? { notes } : {}),
       status, source, orderedAt: orderedAt.value, createdBy: by,
       editHistory: [{ kind: "created", editedAt: now, editedBy: by.email, after: { items: lines, ...totals, ...deliveryFields, orderedAt: orderedAt.value, status, source } }],
     };
@@ -448,7 +458,7 @@ router.post("/admin", adminOnly, async (req: AuthRequest, res) => {
       await seedOrderCounter(); // the counter was behind the data: catch it up and try once more
       order = await Order.create(doc);
     }
-    const saved = await Order.findById(order._id).select("+createdBy +nameEnglish").populate("user", "name email phone");
+    const saved = await Order.findById(order._id).select("+createdBy +nameEnglish +deliveryWaived +ruleFreeDeliveryFrom +ruleDeliveryCharge").populate("user", "name email phone");
     res.status(201).json(await withEnglishName(saved));
   } catch (err) {
     console.error(err);
@@ -485,12 +495,12 @@ router.patch("/:id/delivery", adminOnly, async (req: AuthRequest, res) => {
     };
     const unchanged = before.deliverySlot === after.deliverySlot && before.deliveryDay === after.deliveryDay
       && before.deliveryDate === after.deliveryDate && (before.deliveryWindow || "") === (after.deliveryWindow || "");
-    if (unchanged) return res.json(await withEnglishName(await Order.findById(order._id).select("+createdBy +nameEnglish").populate("user", "name email phone")));
+    if (unchanged) return res.json(await withEnglishName(await Order.findById(order._id).select("+createdBy +nameEnglish +deliveryWaived +ruleFreeDeliveryFrom +ruleDeliveryCharge").populate("user", "name email phone")));
 
     const update: any = { $set: after, $push: { editHistory: { kind: "delivery", editedAt: new Date(), editedBy: adminEmailOf(req), before, after } } };
     if (!after.deliveryWindow && order.deliveryWindow) update.$unset = { deliveryWindow: 1 };
     const updated = await Order.findOneAndUpdate({ _id: order._id, updatedAt: order.updatedAt ?? { $exists: false } }, update, { new: true, runValidators: true })
-      .select("+createdBy +nameEnglish").populate("user", "name email phone");
+      .select("+createdBy +nameEnglish +deliveryWaived +ruleFreeDeliveryFrom +ruleDeliveryCharge").populate("user", "name email phone");
     if (!updated) return res.status(409).json(CONFLICT);
     res.json(await withEnglishName(updated));
   } catch (err) {

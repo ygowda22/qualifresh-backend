@@ -21,6 +21,7 @@ import adminDashboardRouter from "./routes/adminDashboard";
 import adminCustomerNamesRouter from "./routes/adminCustomerNames";
 import reviewsRouter from "./routes/reviews";
 import adminReviewsRouter from "./routes/adminReviews";
+import { publicStoreInfoRouter, adminStoreInfoRouter } from "./routes/storeInfo";
 
 const app = express();
 
@@ -60,6 +61,8 @@ app.use("/api/delivery-slots", deliverySlotsRouter); // public, read-only
 app.use("/api/store-settings", storeSettingsRouter); // GET public, PUT admin only
 app.use("/api/reviews", reviewsRouter);             // customer reviews (device token or own account order)
 app.use("/api/admin/reviews", adminReviewsRouter);   // admin only (each route)
+app.use("/api/store-info", publicStoreInfoRouter);    // public, read-only: delivery rule + offer amounts
+app.use("/api/admin/store-info", adminStoreInfoRouter); // admin only (each route)
 app.use("/api/admin", adminDashboardRouter);         // /dashboard…, /sales-target — admin only (each route)
 
 const PORT = process.env.PORT || 4000;

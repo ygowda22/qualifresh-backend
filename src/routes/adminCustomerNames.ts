@@ -13,8 +13,10 @@ import { orderMobile, orderOriginalName } from "../services/englishNames";
 
 const router = Router();
 export const MAX_ENGLISH_NAME = 100;
-// English letters (accents allowed), spaces and . ' ’ -
-const ENGLISH_NAME = /^[\p{Script=Latin}\p{M}][\p{Script=Latin}\p{M} .'’-]*$/u;
+// English letters (accents allowed), digits 0–9, spaces and . ' ’ - / # ( ); starts with a letter or digit.
+// Other scripts (Korean, Chinese, Hindi, …) and emoji are refused. Same rule as admin/EnglishNameField.tsx.
+const ENGLISH_NAME = /^[\p{Script=Latin}\p{M}0-9][\p{Script=Latin}\p{M}0-9 .'’\-/#()]*$/u;
+export const ENGLISH_NAME_MESSAGE = "Use English letters and numbers only (spaces and . ' - / # are fine).";
 
 router.put("/", adminOnly, async (req: AuthRequest, res) => {
   const bad = (message: string, code?: string) => res.status(400).json({ message, ...(code ? { code } : {}) });
@@ -27,7 +29,7 @@ router.put("/", adminOnly, async (req: AuthRequest, res) => {
     if (typeof body.nameEnglish !== "string") return bad("nameEnglish must be text (empty to use the automatic name)");
     const value = sanitizeText(body.nameEnglish, 500).replace(/\s+/g, " ").trim();
     if (value.length > MAX_ENGLISH_NAME) return bad(`At most ${MAX_ENGLISH_NAME} characters.`);
-    if (value && !ENGLISH_NAME.test(value)) return bad("Use English letters only (spaces, . ' and - are fine).");
+    if (value && !ENGLISH_NAME.test(value)) return bad(ENGLISH_NAME_MESSAGE);
 
     const order: any = await Order.findById(orderId).select("guestName guestPhone user").populate("user", "name phone").lean();
     if (!order) return res.status(404).json({ message: "Order not found" });

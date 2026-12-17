@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { Order } from "../models/Order";
 import { customerIdFromToken } from "../middleware/auth";
-import { priceOrderItems } from "../config/pricing";
+import { priceOrderItems, orderRuleFields } from "../config/pricing";
 import { resolveDeliverySlot, slotText } from "../config/delivery";
 import { refuseIfPaused } from "../config/store";
 import { User } from "../models/User";
@@ -44,6 +44,7 @@ router.post("/", async (req, res) => {
       guestPhone:  userId ? undefined : phone,
       nameEnglish: userId ? undefined : englishForNewOrder(name), // admin screens only; never fails the order
       items: priced.items, subtotal: srvSubtotal, deliveryCharge: srvDelivery, total: srvTotal,
+      ...orderRuleFields(priced.rule), // Store Info rule now; Edit Order keeps using it (admin only)
       // deliveryAddress is required at the schema level (shared with email orders) —
       // WhatsApp orders may omit it, so fall back to a placeholder rather than failing.
       deliveryAddress: address && String(address).trim() ? address : "Not provided",

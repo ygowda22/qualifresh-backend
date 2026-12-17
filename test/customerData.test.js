@@ -12,12 +12,12 @@ const H = require("./helpers/apiHarness");
 const pricing = require("../dist/config/pricing");
 
 describe("pricing constants and totals", () => {
-  it("delivery rule is pinned: ₹50 below ₹600, free at ₹600 or more", () => {
-    assert.equal(pricing.FREE_DELIVERY_ABOVE, 600);
+  it("default delivery rule is pinned: ₹50 below ₹500, free at ₹500 or more", () => {
+    assert.equal(pricing.FREE_DELIVERY_ABOVE, 500);
     assert.equal(pricing.DELIVERY_CHARGE, 50);
-    assert.deepEqual(pricing.computeTotals([{ price: 599, quantity: 1 }]), { subtotal: 599, deliveryCharge: 50, total: 649 });
-    assert.deepEqual(pricing.computeTotals([{ price: 600, quantity: 1 }]), { subtotal: 600, deliveryCharge: 0, total: 600 });
-    assert.deepEqual(pricing.computeTotals([{ price: 601, quantity: 1 }]), { subtotal: 601, deliveryCharge: 0, total: 601 });
+    assert.deepEqual(pricing.computeTotals([{ price: 499, quantity: 1 }]), { subtotal: 499, deliveryCharge: 50, total: 549 });
+    assert.deepEqual(pricing.computeTotals([{ price: 500, quantity: 1 }]), { subtotal: 500, deliveryCharge: 0, total: 500 });
+    assert.deepEqual(pricing.computeTotals([{ price: 501, quantity: 1 }]), { subtotal: 501, deliveryCharge: 0, total: 501 });
     assert.deepEqual(pricing.computeTotals([]), { subtotal: 0, deliveryCharge: 0, total: 0 });
   });
   it("totals are exact in paise (no floating-point drift)", () => {
@@ -58,7 +58,7 @@ describe("customer data API (needs TEST_MONGO_URL)", { skip: !MONGO && "set TEST
     await db.collection("orders").insertOne({ _id: new mongoose.Types.ObjectId("0000000000000000000049a1"), orderNumber: "QF-900", guestName: "Someone", guestEmail: "cust1@qf.test", guestPhone: "9876500009",
       items: [{ productId: H.IDS.product(0), name: "Test Product 0", slug: "test-product-0", quantity: 1, price: 100 }], subtotal: 100, deliveryCharge: 50, total: 150,
       deliveryAddress: "9 Private Road", city: "Pune", deliverySlot: "Wednesday", status: "pending", source: "website", createdAt: new Date(), updatedAt: new Date() });
-    await db.collection("products").insertMany([599, 600, 601, 300].map((price, i) => ({ _id: H.IDS.product(50 + i), name: `Priced ${price}`, slug: `priced-${price}-${i}`, category: "vegetables", quantityLabel: "1", unit: "pc", price, isActive: true, stock: 5, imageUrl: "", ...{} })));
+    await db.collection("products").insertMany([499, 500, 501, 300].map((price, i) => ({ _id: H.IDS.product(50 + i), name: `Priced ${price}`, slug: `priced-${price}-${i}`, category: "vegetables", quantityLabel: "1", unit: "pc", price, isActive: true, stock: 5, imageUrl: "", ...{} })));
     await db.collection("products").insertOne({ _id: H.IDS.product(60), name: "Hidden Veg", slug: "hidden-veg", category: "vegetables", quantityLabel: "1", unit: "pc", price: 80, isActive: false, stock: 5, imageUrl: "" });
     api = await H.startApi({ distDir: path.join(__dirname, "..", "dist"), mongoUrl: MONGO, dbName, port: 4500 + (process.pid % 200) });
     base = api.base;
@@ -151,7 +151,8 @@ describe("customer data API (needs TEST_MONGO_URL)", { skip: !MONGO && "set TEST
   });
   it("3: subtotal/total off by more than ₹1 → 409 PRICES_CHANGED with current prices, nothing stored", async () => {
     for (const url of ["/api/orders", "/api/whatsapp-order"]) {
-      for (const tamper of [{ subtotal: 10 }, { total: 10 }, { total: 216.5 }]) {
+      // { total: 216.5 } (= delivery left out) is now DELIVERY_CHANGED — see test/storeInfo.test.js
+      for (const tamper of [{ subtotal: 10 }, { total: 10 }, { subtotal: 300, total: 350 }]) {
         const before = await count();
         const base_ = url === "/api/orders" ? site([line(8, 2)]) : wa([line(8, 2)]);
         const r = await call("POST", url, { body: { ...base_, ...tamper } });
@@ -178,8 +179,8 @@ describe("customer data API (needs TEST_MONGO_URL)", { skip: !MONGO && "set TEST
     assert.equal(ok.status, 201);
     assert.deepEqual([(await orderById(ok.body.orderId)).total], [200]);
   });
-  it("3: delivery ₹599 → ₹50; ₹600 → free; ₹601 → free (website and WhatsApp)", async () => {
-    for (const [k, price, delivery] of [[50, 599, 50], [51, 600, 0], [52, 601, 0]]) {
+  it("3: delivery ₹499 → ₹50; ₹500 → free; ₹501 → free (website and WhatsApp, default rule)", async () => {
+    for (const [k, price, delivery] of [[50, 499, 50], [51, 500, 0], [52, 501, 0]]) {
       const item = { productId: P(k), name: `Priced ${price}`, slug: "x", quantity: 1, price };
       for (const [url, body] of [["/api/orders", site([item])], ["/api/whatsapp-order", wa([item])]]) {
         const r = await call("POST", url, { body });
