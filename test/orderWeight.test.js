@@ -22,8 +22,8 @@ describe("weighed lines in the pricing module", () => {
     assert.deepEqual(computeTotals([{ price: 45, quantity: 3 }]), { subtotal: 135, deliveryCharge: 50, total: 185 });
   });
   it("delivery rule uses the weighed amounts", () => {
-    assert.deepEqual(computeTotals([{ price: 300, quantity: 1, weightKg: 1.99 }]), { subtotal: 597, deliveryCharge: 50, total: 647 });
-    assert.deepEqual(computeTotals([{ price: 300, quantity: 1, weightKg: 2 }]), { subtotal: 600, deliveryCharge: 0, total: 600 });
+    assert.deepEqual(computeTotals([{ price: 250, quantity: 1, weightKg: 1.99 }]), { subtotal: 497.5, deliveryCharge: 50, total: 547.5 });
+    assert.deepEqual(computeTotals([{ price: 250, quantity: 1, weightKg: 2 }]), { subtotal: 500, deliveryCharge: 0, total: 500 });
   });
 });
 
@@ -106,6 +106,7 @@ describe("PATCH /api/orders/:id/items with weightKg (needs TEST_MONGO_URL)", { s
     }
   });
 
+  // makeOrder orders have no stored delivery rule = placed before Store Info → Edit Order uses 600 / 50
   it("4: ₹600 threshold crossed up and down by a weight change", async () => {
     await db.collection("products").insertOne({ _id: oid(0xe05), name: "Big Melon", slug: "big-melon", category: "veg", quantityLabel: "1 pc", unit: "pc", price: 300, priceUnit: "per_kg", isActive: true, stock: 5 });
     const o = await makeOrder([L(oid(0xe05), "Big Melon", 1, 300)]);

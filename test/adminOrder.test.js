@@ -50,8 +50,8 @@ describe("admin-entered orders (needs TEST_MONGO_URL)", { skip: !MONGO && "set T
       { _id: H.IDS.product(60), name: "Per Kg Veg", slug: "per-kg-veg", category: "veg", quantityLabel: "1kg", unit: "kg", price: 400, priceUnit: "per_kg", isActive: true, stock: 5 },
       { _id: H.IDS.product(70), name: "Price 300", slug: "price-300", category: "veg", quantityLabel: "1", unit: "pc", price: 300, isActive: true, stock: 5 },
       { _id: H.IDS.product(71), name: "Hidden Product", slug: "hidden-product", category: "veg", quantityLabel: "1", unit: "pc", price: 80, isActive: false, stock: 5 },
-      { _id: H.IDS.product(72), name: "Price 599", slug: "price-599", category: "veg", quantityLabel: "1", unit: "pc", price: 599, isActive: true, stock: 5 },
-      { _id: H.IDS.product(73), name: "Price 600", slug: "price-600", category: "veg", quantityLabel: "1", unit: "pc", price: 600, isActive: true, stock: 5 },
+      { _id: H.IDS.product(72), name: "Price 499", slug: "price-499", category: "veg", quantityLabel: "1", unit: "pc", price: 499, isActive: true, stock: 5 },
+      { _id: H.IDS.product(73), name: "Price 500", slug: "price-500", category: "veg", quantityLabel: "1", unit: "pc", price: 500, isActive: true, stock: 5 },
     ]);
     await start();
     T = await H.tokens(base);
@@ -111,10 +111,10 @@ describe("admin-entered orders (needs TEST_MONGO_URL)", { skip: !MONGO && "set T
     assert.ok(d.body.openOrders.some(o => o.deliveryDate === today()));
   });
 
-  it("B4 totals: ₹599 → +₹50, ₹600 → free; per-kg with/without weight; tampered prices ignored", async () => {
+  it("B4 totals: ₹499 → +₹50, ₹500 → free (default rule); per-kg with/without weight; tampered prices ignored", async () => {
     const t = async items => (await create(valid({ items }))).body;
-    let o = await t([{ productId: P(72), quantity: 1 }]); assert.deepEqual([o.subtotal, o.deliveryCharge, o.total], [599, 50, 649]);
-    o = await t([{ productId: P(73), quantity: 1 }]); assert.deepEqual([o.subtotal, o.deliveryCharge, o.total], [600, 0, 600]);
+    let o = await t([{ productId: P(72), quantity: 1 }]); assert.deepEqual([o.subtotal, o.deliveryCharge, o.total], [499, 50, 549]);
+    o = await t([{ productId: P(73), quantity: 1 }]); assert.deepEqual([o.subtotal, o.deliveryCharge, o.total], [500, 0, 500]);
     o = await t([{ productId: P(60), quantity: 1 }]); assert.deepEqual([o.subtotal, o.deliveryCharge, o.total, o.items[0].weightKg], [400, 50, 450, undefined]);
     o = await t([{ productId: P(60), quantity: 1, weightKg: 1.5 }]); assert.deepEqual([o.subtotal, o.deliveryCharge, o.total, o.items[0].weightKg], [600, 0, 600, 1.5]);
     const r = await create({ ...valid({ items: [{ productId: P(70), quantity: 2, price: 1, name: "Cheap", slug: "x" }] }), subtotal: 1, deliveryCharge: 0, total: 1 });
